@@ -1,0 +1,184 @@
+name: Xuyan RP Play 204 Verified Release
+on:
+  push:
+    branches: ['build/rp-play-204']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: xuyan-rp-play-204
+  cancel-in-progress: false
+jobs:
+  verify-and-build:
+    if: github.ref == 'refs/heads/build/rp-play-204'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare SDK (same versions as RP Play 200)
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "build-tools;37.0.0" "platform-tools" "cmake;3.22.1" "ndk;28.2.13676358"
+          chmod +x gradlew
+          nproc; free -h; df -h /
+      - name: SQLite/schema and synthetic history checks
+        run: |
+          set -euo pipefail
+          python3 scripts/check_memory_migration.py
+          python3 scripts/eval_history_recall.py > /tmp/xuyan-recall.json
+      - name: All 14 module JVM tests (no live model keys)
+        timeout-minutes: 55
+        run: |
+          set -euo pipefail
+          (while sleep 30; do date -u; free -h; df -h /; done) &
+          mon=$!
+          trap 'kill "$mon" 2>/dev/null || true' EXIT
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=1 --continue \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 \
+            :app:testGithubDebugUnitTest :ai:testDebugUnitTest :common:testDebugUnitTest \
+            :document:testDebugUnitTest :material3:testDebugUnitTest :mediagen:testDebugUnitTest \
+            :oauth:testDebugUnitTest :s3:testDebugUnitTest :search:testDebugUnitTest \
+            :speech:testDebugUnitTest :terminal:testDebugUnitTest :ui:testDebugUnitTest \
+            :web:testDebugUnitTest :workspace:testDebugUnitTest
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          modules = ['app','ai','common','document','material3','mediagen','oauth','s3','search','speech','terminal','ui','web','workspace']
+          totals = {k:0 for k in ['tests','failures','errors','skipped']}
+          for m in modules:
+              files = glob.glob(f'{m}/build/test-results/test*DebugUnitTest/TEST-*.xml')
+              assert files, f'Missing reports: {m}'
+              counts = {k:0 for k in totals}
+              for path in files:
+                  root = ET.parse(path).getroot()
+                  for k in counts:
+                      counts[k] += int(root.get(k,0))
+              print(m, counts)
+              for k in totals: totals[k] += counts[k]
+          print('FULL_JVM_RESULTS', totals)
+          assert totals['tests'] >= 1385 and totals['failures'] == totals['errors'] == 0
+          assert totals['skipped'] <= 2, f'Unexpected skipped regression tests: {totals}'
+          from pathlib import Path
+          Path('/tmp/xuyan-jvm-summary.md').write_text(f"\n### Build verification / 构建验证\n\n- JVM: {totals['tests']-totals['skipped']} passed / {totals['tests']} total, 0 failures, {totals['skipped']} skipped.\n- Android instrumentation sources compiled; no emulator or device execution.\n", encoding='utf-8')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rp-play-204-jvm-test-reports
+          retention-days: 3
+          if-no-files-found: warn
+          path: '**/build/test-results/test*DebugUnitTest/TEST-*.xml'
+      - name: Compile Android migration instrumentation (no server emulator)
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=1 \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 \
+            :app:compileGithubDebugAndroidTestKotlin
+      - name: Verify generated database schema is unchanged
+        run: git diff --exit-code -- app/schemas
+      - name: Prepare signing material
+        env:
+          XYUAN_KEYSTORE_B64: ${{ secrets.XYUAN_KEYSTORE_B64 }}
+          XYUAN_KEYSTORE_PASS: ${{ secrets.XYUAN_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          test -n "$XYUAN_KEYSTORE_B64"
+          test -n "$XYUAN_KEYSTORE_PASS"
+          echo "$XYUAN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xuyan.jks"
+          echo "XYUAN_STORE_FILE=$RUNNER_TEMP/xuyan.jks" >> "$GITHUB_ENV"
+          echo "XYUAN_STORE_PASSWORD=$XYUAN_KEYSTORE_PASS" >> "$GITHUB_ENV"
+          echo "XYUAN_KEY_ALIAS=xuyan" >> "$GITHUB_ENV"
+          echo "XYUAN_KEY_PASSWORD=$XYUAN_KEYSTORE_PASS" >> "$GITHUB_ENV"
+      - name: Build signed GitHub release APK (after tests)
+        id: build
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          (while sleep 30; do date -u; free -h; df -h /; done) &
+          mon=$!
+          trap 'kill "$mon" 2>/dev/null || true' EXIT
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=1 \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 :app:assembleGithubRelease
+          cp app/build/outputs/apk/github/release/*arm64-v8a*.apk out/Xuyan-RP-Play-3.3.1-204-arm64.apk
+          cp app/build/outputs/apk/github/release/*universal*.apk out/Xuyan-RP-Play-3.3.1-204-universal.apk
+      - name: Verify app identity, version and signature
+        run: |
+          set -euo pipefail
+          BT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/37.0.0"
+          for f in out/*.apk; do
+            BADGING=$("$BT/aapt2" dump badging "$f")
+            grep -m1 "^package: name='app.xuyan.rpplay1' versionCode='204'" <<< "$BADGING"
+            grep -F "application-label:'续演'" <<< "$BADGING"
+            grep -F "versionName='3.3.1'" <<< "$BADGING"
+            case "$f" in
+              *-arm64.apk) grep -Fx "native-code: 'arm64-v8a'" <<< "$BADGING" ;;
+              *-universal.apk) grep -E "^native-code:.*'arm64-v8a'" <<< "$BADGING"; grep -E "^native-code:.*'x86_64'" <<< "$BADGING" ;;
+              *) echo "Unexpected APK: $f"; exit 1 ;;
+            esac
+            python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None' "$f"
+            SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+            if MIN_SDK=$("$SDK/cmdline-tools/latest/bin/apkanalyzer" manifest min-sdk "$f"); then
+              test "$(printf '%s' "$MIN_SDK" | tr -d '[:space:]')" = 26
+              echo "minSdk: 26"
+            else
+              # aapt2 v37 uses minSdkVersion on some builds; older versions use sdkVersion.
+              grep -Ei "^(minSdkVersion|sdkVersion):'26'[[:space:]]*$" <<< "$BADGING"
+            fi
+            CERTS=$("$BT/apksigner" verify --print-certs "$f")
+            grep -F 'certificate SHA-256 digest: a600e3079d136b494f3a15c247c4ae390956563c867487355fa9e3c77ff1a805' <<< "$CERTS"
+          done
+          git diff --exit-code -- app/schemas
+          (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: xuyan-204-arm64
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            out/*-arm64.apk
+            out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: xuyan-204-universal
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            out/*-universal.apk
+            out/SHA256SUMS.txt
+      - name: Publish verified GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=rp-play-v3.3.1-204-stability
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to replace its assets without review.'
+            exit 1
+          fi
+          test -s docs/release-notes/204.md
+          cat docs/release-notes/204.md /tmp/xuyan-jvm-summary.md > /tmp/xuyan-release-204.md
+          printf '\n- APK identity, original signing certificate, ZIP integrity, ABI, version and SHA-256 validated.\n- Source commit: `%s`\n' "$GITHUB_SHA" >> /tmp/xuyan-release-204.md
+          printf '\n### Downloads / 下载\n\n' >> /tmp/xuyan-release-204.md
+          for file in Xuyan-RP-Play-3.3.1-204-arm64.apk Xuyan-RP-Play-3.3.1-204-universal.apk SHA256SUMS.txt; do
+            test -s "out/$file"
+            printf -- '- [%s](https://github.com/%s/releases/download/%s/%s)\n' "$file" "$GITHUB_REPOSITORY" "$tag" "$file" >> /tmp/xuyan-release-204.md
+          done
+          gh release create "$tag" out/*.apk out/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title '续演 3.3.1 (204) · 稳定性与实时交流' \
+            --notes-file /tmp/xuyan-release-204.md

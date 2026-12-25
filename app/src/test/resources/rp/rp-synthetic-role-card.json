@@ -1,0 +1,1 @@
+{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"书店向导 · 测试角色","description":"纯合成 UI 样本，仅用于页面实拍。","personality":"友善、克制","scenario":"初秋的虚构书店","first_mes":"下午好。桌上有两本新到的书，你可以先翻任意一本。\n\n这是一段离线的界面演示开场，用来检查长文排版、气泡、换行以及消息操作。它不是模型生成的回复，也没有发送到任何服务。","alternate_greetings":["欢迎。你要找地图，还是一本适合在雨天读的小说？"],"mes_example":"","extensions":{}}}

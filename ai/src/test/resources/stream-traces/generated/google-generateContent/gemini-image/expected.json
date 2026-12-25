@@ -1,0 +1,26 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning"
+        },
+        {
+            "type": "image",
+            "mimeType": "image/jpeg",
+            "byteCount": 4,
+            "sha256": "32461d5bd1773012acef0ba15636752949bd7c2ce50f9172159d9f56cf0dd9af",
+            "metadata": {
+                "thoughtSignature": "bG9jYWwtc3ludGhldGljLXNpZ25hdHVyZQ=="
+            }
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 5,
+        "cachedTokens": 0,
+        "totalTokens": 17
+    },
+    "finished": true
+}

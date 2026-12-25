@@ -1,0 +1,92 @@
+package me.rerere.rikkahub.data.rp
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+/** A conversation-owned snapshot. Importing never changes the provider or a shared assistant. */
+@Serializable
+data class RpConfig(
+    val enabled: Boolean = false,
+    val preset: RpPreset? = null,
+    val profile: RpProfile = RpProfile(),
+    val card: RpCharacterCard? = null,
+    val openingIndex: Int = 0,
+    val world: RpWorld? = null,
+    val extensions: RpExtensions = RpExtensions(),
+)
+
+@Serializable
+data class RpProfile(
+    val user: String = "",
+    val character: String = "",
+    val description: String = "",
+    val personality: String = "",
+    val scenario: String = "",
+    val persona: String = "",
+)
+
+@Serializable
+data class RpPreset(
+    val entries: List<RpEntry>,
+    val orders: List<RpOrder>,
+    val selectedOrder: String? = null,
+    // Inert, recursively credential-redacted data for compatibility diagnostics, never executed.
+    val source: JsonObject,
+    val importWarnings: List<String> = emptyList(),
+)
+
+@Serializable
+data class RpEntry(
+    val identifier: String,
+    val name: String,
+    val role: String = "system",
+    val content: String = "",
+    val marker: Boolean = false,
+    val position: Int = 0,
+    val depth: Int = 4,
+    val injectionOrder: Int = 100,
+    val hasTriggers: Boolean = false,
+)
+
+@Serializable
+data class RpOrder(val id: String, val items: List<RpOrderItem>)
+
+@Serializable
+data class RpOrderItem(val identifier: String, val enabled: Boolean = false)
+
+/** Card and preset are independent resources. Source extensions are inert. */
+@Serializable
+data class RpCharacterCard(
+    val version: String,
+    val profile: RpProfile,
+    val firstMessage: String = "",
+    val alternateGreetings: List<String> = emptyList(),
+    val examples: String = "",
+    val source: JsonObject,
+    val warnings: List<String> = emptyList(),
+) {
+    val openings: List<String> get() = listOf(firstMessage) + alternateGreetings
+}
+
+/** A usable single-card layout, independent of third-party presets. */
+fun basicRpPreset(): RpPreset {
+    val entries = listOf("charDescription", "charPersonality", "scenario", "personaDescription", "dialogueExamples", "chatHistory")
+        .map { RpEntry(it, it, marker = true) }
+        .let { listOf(RpEntry("identity", "角色和用户", content = "角色：{{char}}\n用户：{{user}}")) + it }
+    return RpPreset(entries, listOf(RpOrder("basic", entries.map { RpOrderItem(it.identifier, true) })), "basic", JsonObject(emptyMap()))
+}
+
+fun RpConfig.withCard(value: RpCharacterCard): RpConfig = copy(
+    card = value,
+    profile = value.profile.copy(user = profile.user, persona = value.profile.persona.ifBlank { profile.persona }),
+    openingIndex = value.openings.indexOfFirst { it.isNotBlank() }.coerceAtLeast(0),
+)
+
+/** Keep card indices (including blank entries) so selection is stable across preview and save. */
+fun RpConfig.openingMessages(): List<String> = card?.openings.orEmpty().map { text ->
+    Regex("\\{\\{(user|char)\\}\\}", RegexOption.IGNORE_CASE).replace(text) {
+        if (it.groupValues[1].equals("user", true)) profile.user else profile.character
+    }
+}
+
+fun RpConfig.openingMessage(): String = openingMessages().getOrNull(openingIndex).orEmpty()

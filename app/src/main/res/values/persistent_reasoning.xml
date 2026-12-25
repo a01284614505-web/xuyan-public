@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="persistent_reasoning_title">Persistent reasoning (beta)</string>
+    <string name="persistent_reasoning_description">Explicitly enables a fresh, single-request GPT-6.3 Astra hosted task whenever this model configuration is used for a new ordinary user message. The API deadline is up to 24h; your connection and token limit may end it sooner. May consume substantially more tokens. Disable other tools, RP, multi-message and real-time chat. The chat stop button cancels the local connection; a gateway may not confirm server-side cancellation. No background resume or automatic retry. Compatible gateways may reject this beta feature.</string>
+</resources>

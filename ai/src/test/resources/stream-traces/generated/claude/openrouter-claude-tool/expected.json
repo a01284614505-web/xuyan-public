@@ -1,0 +1,44 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning",
+            "metadata": {
+                "signature": "bG9jYWwtc3ludGhldGljLXNpZ25hdHVyZQ=="
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-tool-1",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 1"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-tool-2",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 2"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-tool-3",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 3"
+            }
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 7,
+        "cachedTokens": 0,
+        "totalTokens": 19
+    },
+    "finished": true
+}

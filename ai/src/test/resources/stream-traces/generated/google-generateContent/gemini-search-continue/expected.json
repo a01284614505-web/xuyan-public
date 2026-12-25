@@ -1,0 +1,42 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning"
+        },
+        {
+            "type": "server_tool",
+            "id": "fixture-web-0",
+            "name": "GOOGLE_SEARCH_WEB",
+            "status": "COMPLETED",
+            "input": {
+                "query": "Synthetic topic 0"
+            }
+        },
+        {
+            "type": "server_tool",
+            "id": "fixture-web-1",
+            "name": "GOOGLE_SEARCH_WEB",
+            "status": "COMPLETED",
+            "input": {
+                "query": "Synthetic topic 1"
+            }
+        },
+        {
+            "type": "text",
+            "text": "Synthetic answer.",
+            "metadata": {
+                "thoughtSignature": "Zml4dHVyZS1maW5hbA=="
+            }
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 5,
+        "cachedTokens": 0,
+        "totalTokens": 17
+    },
+    "finished": true
+}

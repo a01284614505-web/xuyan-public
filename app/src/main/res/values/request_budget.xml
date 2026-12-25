@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="request_budget_title">Request safeguards</string>
+    <string name="request_budget_limit">Estimated maximum input tokens (0 = model context limit only)</string>
+    <string name="request_budget_explanation">Every model request, including tool continuations and retries, is checked. The local estimate includes text, tools and approximate media allowances, but not gateway-added context. This is not an account quota. History is not automatically shortened by this safeguard.</string>
+    <string name="request_budget_search_count">Search results sent to the model per lookup</string>
+    <string name="request_budget_search_explanation">Search previews also obey byte and whole-turn limits and may be shorter. The model can read retrieved text by result ID in pages without another search. Original results remain in conversation history. Provider-native search is not under client control.</string>
+    <string name="request_budget_alert_title">Large request paused before sending</string>
+    <string name="request_budget_alert_message">Estimated %1$d tokens; current limit %2$d. Choose how to proceed. This local estimate is not an account quota.</string>
+    <string name="request_budget_alert_preserve">Removal applies to this request only. Original history, user text and active tool pairs remain. If the estimate is still over the limit, you will be asked again.</string>
+    <string name="request_budget_remove_search">Remove historical search results once</string>
+    <string name="request_budget_remove_tools">Remove completed historical tool calls and results once</string>
+    <string name="request_budget_send_once">Send this request once anyway</string>
+    <string name="request_budget_hard_limit">The declared model context limit is exceeded; sending anyway is unavailable.</string>
+    <string name="request_budget_search_characters">Initial search preview characters per result (100–10000)</string>
+    <string name="request_budget_search_preview_status">Indexed extracts (local algorithm, not AI summaries). Text may be limited; tap the result to open its source, or the assistant can read cached pages by ID.</string>
+</resources>

@@ -1,0 +1,16 @@
+{
+  "name": "xuyan-gpt-live-relay",
+  "private": true,
+  "version": "0.1.0",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test server.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}

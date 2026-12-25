@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="request_budget_title">请求防超量</string>
+    <string name="request_budget_limit">预计输入 Token 上限（0 = 仅保留模型上下文限制）</string>
+    <string name="request_budget_explanation">每次模型请求（含工具续轮和重试）都会检查。仅为本机估算，包括文本、工具及粗略的媒体开销，不含网关追加内容。这不是账号额度；此保护不会自动裁剪正文或历史。</string>
+    <string name="request_budget_search_count">每次搜索入模结果数</string>
+    <string name="request_budget_search_explanation">客户端搜索还受字节及整轮总预算限制，预览可更短。模型可通过结果 ID 分页读取已检索正文，无需重复联网。原始结果仍留在会话中。模型服务商的内置搜索不受此项控制。</string>
+    <string name="request_budget_alert_title">预计请求超量，尚未发送</string>
+    <string name="request_budget_alert_message">预计约 %1$d Token，本次有效上限 %2$d。请确认如何处理；本机估算并非账号额度。</string>
+    <string name="request_budget_alert_preserve">清理仅对本次请求生效，保留原始本地记录、用户正文，以及当前工具回合。清理后重新估算，仍超限将再次提示。</string>
+    <string name="request_budget_remove_search">仅本次去除历史搜索结果</string>
+    <string name="request_budget_remove_tools">仅本次去除已完成历史工具调用及返回</string>
+    <string name="request_budget_send_once">仍然发送这一次</string>
+    <string name="request_budget_hard_limit">超过模型声明的上下文限制，不能选择强制发送。</string>
+    <string name="request_budget_search_characters">首次入模每条搜索正文预览字数（100–10000）</string>
+    <string name="request_budget_search_preview_status">索引摘录（本地算法，非 AI 摘要）。详情可能已限长；点击结果打开原网页，助手可按 ID 分页读取本地缓存。</string>
+</resources>

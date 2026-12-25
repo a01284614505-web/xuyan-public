@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="persistent_reasoning_title">持续推理（测试版）</string>
+    <string name="persistent_reasoning_description">显式开启后，使用该模型配置发送普通新消息时启用 Astra 单次持续推理。API 最长时限 24 小时，网络及输出额度可能更早结束，可能显著增加 Token 消耗。不支持其他工具、RP、连续回复及实时交流；聊天停止按钮将取消本地连接，网关可能不确认服务器端停止。不支持后台恢复及自动重试。兼容网关可能尚未支持此测试功能。</string>
+</resources>

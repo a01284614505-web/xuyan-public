@@ -1,0 +1,43 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning",
+            "metadata": {
+                "signature": "bG9jYWwtc3ludGhldGljLXNpZ25hdHVyZQ=="
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-client-1",
+            "name": "list_memories",
+            "input": {
+                "topic": "Kotlin"
+            }
+        },
+        {
+            "type": "server_tool",
+            "id": "fixture-server-1",
+            "name": "web_search",
+            "status": "COMPLETED",
+            "input": {
+                "query": "Synthetic search"
+            },
+            "resultCount": 1,
+            "resultTypes": [
+                "web_search_result"
+            ],
+            "callType": "server_tool_use",
+            "resultType": "web_search_tool_result"
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 7,
+        "cachedTokens": 0,
+        "totalTokens": 19
+    },
+    "finished": true
+}

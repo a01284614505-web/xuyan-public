@@ -1,0 +1,53 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning",
+            "metadata": {
+                "openrouter_reasoning_details": [
+                    {
+                        "type": "reasoning.text",
+                        "index": 0,
+                        "format": "anthropic-claude-v1",
+                        "id": "fixture-reasoning",
+                        "text": "Synthetic visible reasoning",
+                        "signature": "bG9jYWwtc3ludGhldGljLXNpZ25hdHVyZQ=="
+                    }
+                ]
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-tool-0",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 0"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-tool-1",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 1"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-tool-2",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 2"
+            }
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 5,
+        "cachedTokens": 0,
+        "totalTokens": 17
+    },
+    "finished": true
+}

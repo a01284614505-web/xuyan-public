@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Both values are PUBLIC registration metadata supplied by the project maintainer.
+         Do NOT put a Client Secret, private key, access token or refresh token here.
+         Empty/invalid values deliberately disable ordinary browser authorization. -->
+    <string name="xuyan_github_app_client_id" translatable="false">Iv23lik0nxsI3jNRtSZU</string>
+    <string name="xuyan_github_app_installation_url" translatable="false">https://github.com/apps/xuyan-rp-play-read-only/installations/new</string>
+</resources>

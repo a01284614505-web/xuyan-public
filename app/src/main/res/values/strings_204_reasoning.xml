@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_message_usage_first_text">First visible text latency</string>
+    <string name="chat_message_usage_first_summary">First visible summary latency</string>
+    <string name="chat_message_usage_visible_speed">Visible text speed</string>
+    <string name="chat_message_usage_chars_per_second">%1$s chars/s</string>
+    <string name="chat_message_usage_first_text_short">Text %1$ss</string>
+    <string name="chat_message_usage_first_summary_short">Summary %1$ss</string>
+    <string name="chat_message_usage_provider_output_speed">Provider output token speed</string>
+    <string name="setting_provider_empty_instructions_fallback_models">Responses proxy fallback model IDs (comma-separated; blank = off)</string>
+    <string name="chat_message_usage_request_duration">Model request duration</string>
+</resources>

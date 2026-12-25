@@ -1,0 +1,28 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning"
+        },
+        {
+            "type": "tool",
+            "id": "fixture-memory",
+            "name": "memory_read",
+            "input": {
+                "path": "/topics/entertainment.md"
+            },
+            "metadata": {
+                "thoughtSignature": "bG9jYWwtc3ludGhldGljLXNpZ25hdHVyZQ=="
+            }
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 5,
+        "cachedTokens": 0,
+        "totalTokens": 17
+    },
+    "finished": true
+}

@@ -1,0 +1,45 @@
+{
+    "role": "ASSISTANT",
+    "parts": [
+        {
+            "type": "reasoning",
+            "text": "Synthetic visible reasoning",
+            "metadata": {
+                "reasoning_id": "fixture-reasoning",
+                "encrypted_content": "fixture-only"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-call-1",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 1"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-call-2",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 2"
+            }
+        },
+        {
+            "type": "tool",
+            "id": "fixture-call-3",
+            "name": "search_web",
+            "input": {
+                "query": "Synthetic topic 3"
+            }
+        }
+    ],
+    "annotations": [],
+    "usage": {
+        "promptTokens": 12,
+        "completionTokens": 5,
+        "cachedTokens": 0,
+        "totalTokens": 17
+    },
+    "finished": true
+}

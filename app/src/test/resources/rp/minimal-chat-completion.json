@@ -1,0 +1,25 @@
+{
+  "temperature": 0.7,
+  "top_p": 0,
+  "top_k": 0,
+  "openai_max_tokens": 128,
+  "model": "fixture-only-unapplied",
+  "api_url": "https://example.invalid/not-called",
+  "prompts": [
+    {"identifier":"main","name":"同名","enabled":false,"role":"system","content":"{{char}} 与 {{user}}。{{description}} / {{personality}} / {{scenario}} / {{persona}}","injection_position":0,"injection_depth":4,"injection_order":100},
+    {"identifier":"charDescription","name":"角色描述","marker":true,"role":"system"},
+    {"identifier":"worldInfoBefore","name":"无世界书数据","marker":true,"role":"system"},
+    {"identifier":"chatHistory","name":"历史","marker":true},
+    {"identifier":"tail","name":"同名","role":"assistant","content":"尾部提示","injection_position":1,"injection_depth":0,"injection_order":100},
+    {"identifier":"deep","name":"未支持深度","role":"user","content":"不可错位","injection_position":1,"injection_depth":4},
+    {"identifier":"unknown","name":"未知宏","role":"user","content":"{{xbgetvar::fixture.summary}} {{lastMessage}}"}
+  ],
+  "prompt_order": [
+    {"character_id":100000,"xiaobai_ext":{"scheduledTasks":[]},"order":[{"identifier":"main","enabled":false}]},
+    {"character_id":100001,"order":[{"identifier":"main","enabled":true},{"identifier":"charDescription","enabled":true},{"identifier":"worldInfoBefore","enabled":true},{"identifier":"chatHistory","enabled":true},{"identifier":"tail","enabled":true},{"identifier":"deep","enabled":true},{"identifier":"unknown","enabled":true}]}
+  ],
+  "extensions": {
+    "regex_scripts":[{"scriptName":"fixture","findRegex":"fixture","replaceString":"<b>不会渲染</b>","promptOnly":true}],
+    "xiaobai_ext":{"scheduledTasks":[{"tplRaw":"<<taskjs>>throw new Error('must never execute')","api":{"api_key":"fixture-secret","key":"fixture-secret","token":"fixture-secret"},"autoEnabled":true}]}
+  }
+}

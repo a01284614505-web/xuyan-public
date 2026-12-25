@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Unique, non-localized product name: locale resources cannot override it. -->
+    <string name="rpplay_application_label" translatable="false">续演</string>
+</resources>

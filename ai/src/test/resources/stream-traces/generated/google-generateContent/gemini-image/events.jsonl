@@ -1,0 +1,2 @@
+{"data":"{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Synthetic visible reasoning\",\"thought\":true}]}}]}","id":"fixture-0"}
+{"data":"{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"/9j/2Q==\"},\"thoughtSignature\":\"bG9jYWwtc3ludGhldGljLXNpZ25hdHVyZQ==\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2,\"totalTokenCount\":17}}","id":"fixture-1"}

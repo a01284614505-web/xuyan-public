@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_message_usage_first_text">首正文延迟</string>
+    <string name="chat_message_usage_first_summary">首公开摘要延迟</string>
+    <string name="chat_message_usage_visible_speed">正文字符速度</string>
+    <string name="chat_message_usage_chars_per_second">%1$s 字符/秒</string>
+    <string name="chat_message_usage_first_text_short">首字 %1$s 秒</string>
+    <string name="chat_message_usage_first_summary_short">摘要 %1$s 秒</string>
+    <string name="chat_message_usage_provider_output_speed">供应商输出 token 速度</string>
+    <string name="setting_provider_empty_instructions_fallback_models">Responses 空指令兼容模式（逗号分隔模型 ID，留空关闭）</string>
+    <string name="chat_message_usage_request_duration">模型请求累计耗时</string>
+</resources>
