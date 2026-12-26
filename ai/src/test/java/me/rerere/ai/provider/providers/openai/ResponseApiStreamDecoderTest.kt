@@ -614,6 +614,194 @@ class ResponseApiStreamDecoderTest {
         assertEquals(developer, applyResponsesEmptyInstructionsFallback(developer, enabled, emptyList()))
     }
 
+    private fun publicSummaryFrames(vararg frames: String): UIMessage {
+        val decoder = ResponseApiStreamDecoder()
+        val handler = StreamChunkHandler()
+        var messages = listOf(UIMessage.user("hello"))
+        frames.forEach { frame ->
+            decoder.accept(SseEvent(data = frame)).chunks.forEach { messages = handler.handle(messages, it) }
+        }
+        decoder.onClosed().forEach { messages = handler.handle(messages, it) }
+        return messages.last()
+    }
+
+    @Test
+    fun `index-only public summary before item mapping survives an empty done snapshot`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Early "}""",
+            """{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_late","summary":[]}}""",
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"visible"}""",
+            """{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_late","summary":[],"encrypted_content":"opaque"}}"""
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Early visible", part.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, part.reasoningType)
+        assertEquals("rs_late", part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+        assertEquals("opaque", part.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent)
+        assertTrue(part.finishedAt != null)
+    }
+
+    @Test
+    fun `terminal output resolves early summary index and replaces rather than duplicates text`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Partial"}""",
+            """{"type":"response.reasoning_summary_text.delta","output_index":1,"summary_index":0,"delta":"Separate"}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_first","summary":[{"type":"summary_text","text":"Corrected final"}]},{"type":"reasoning","id":"rs_second","summary":[]}]}}"""
+        )
+        val parts = message.parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals(listOf("Corrected final", "Separate"), parts.map { it.reasoning })
+        assertEquals(listOf("rs_first", "rs_second"), parts.map { it.metadataAs<OpenAIReasoningMetadata>()?.reasoningId })
+        assertTrue(parts.all { it.finishedAt != null })
+    }
+
+    @Test
+    fun `deferred fragments do not append behind a full item-id-only snapshot`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Early"}""",
+            """{"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_full","summary":[{"type":"summary_text","text":"Early final"}]}}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_full","summary":[]}]}}"""
+        )
+        assertEquals("Early final", message.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+    }
+
+    @Test
+    fun `deferred early fragments prepend before later item-id-only deltas`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Early "}""",
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_tail","summary_index":0,"delta":"tail"}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_tail","summary":[]}]}}"""
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Early tail", part.reasoning)
+        assertEquals("rs_tail", part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+    }
+
+    @Test
+    fun `unbound summary is visible on close but not replayed as a provider reasoning item`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Local text"}""",
+            """{"type":"response.output_text.delta","item_id":"msg_answer","output_index":1,"content_index":0,"delta":"Answer"}""",
+            "[DONE]"
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Local text", part.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, part.reasoningType)
+        assertEquals(null, part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+        assertTrue(part.finishedAt != null)
+        val input = api.buildMessages(listOf(message))
+        assertFalse(input.any { it.jsonObject["type"]?.jsonPrimitive?.content == "reasoning" })
+        assertTrue(input.toString().contains("Answer"))
+        assertFalse(input.toString().contains("Local text"))
+    }
+
+    @Test
+    fun `terminal visible summary missing a provider id remains local only`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Partial"}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Final"}],"encrypted_content":"opaque"}]}}"""
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Final", part.reasoning)
+        assertEquals(null, part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+        assertEquals(null, part.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent)
+        assertTrue(api.buildMessages(listOf(message)).isEmpty())
+    }
+
+    @Test
+    fun `direct summary item id remains real provider identity without lifecycle`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_real","summary_index":0,"delta":"Visible"}""",
+            "[DONE]"
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Visible", part.reasoning)
+        assertEquals("rs_real", part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+        val upload = api.buildMessages(listOf(message)).single().jsonObject
+        assertEquals("rs_real", upload["id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `missing identity on reasoning lifecycle preserves public text and does not expose opaque state`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","summary":[]}}""",
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"Partial"}""",
+            """{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"Public full"}],"encrypted_content":"opaque"}}""",
+            """{"type":"response.output_text.delta","item_id":"msg","output_index":1,"delta":"Answer"}""",
+            "[DONE]"
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Public full", part.reasoning)
+        assertEquals(null, part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+        assertEquals(null, part.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent)
+        assertFalse(api.buildMessages(listOf(message)).toString().contains("Public full"))
+        assertTrue(api.buildMessages(listOf(message)).toString().contains("Answer"))
+    }
+
+    @Test
+    fun `abbreviated reasoning lifecycle can later acquire genuine id and terminal correction`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"Early"}]}}""",
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":" text"}""",
+            """{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"Early text"}]}}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_real","summary":[{"type":"summary_text","text":"Corrected"}]}]}}"""
+        )
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Corrected", part.reasoning)
+        assertEquals("rs_real", part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+    }
+
+    @Test
+    fun `summary completion discards late duplicate deltas but accepts terminal correction`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_part.added","item_id":"rs_real","summary_index":0,"part":{"type":"summary_text","text":"Initial"}}""",
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_real","summary_index":0,"delta":" suffix"}""",
+            """{"type":"response.reasoning_summary_text.done","item_id":"rs_real","summary_index":0,"text":"Initial suffix"}""",
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_real","summary_index":0,"delta":" suffix"}""",
+            "[DONE]"
+        )
+        assertEquals("Initial suffix", message.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+        val corrected = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.done","item_id":"rs_real","summary_index":0,"text":"Partial"}""",
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_real","summary_index":0,"delta":"Partial"}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_real","summary":[{"type":"summary_text","text":"Corrected"}]}]}}"""
+        )
+        assertEquals("Corrected", corrected.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+    }
+
+    @Test
+    fun `deferred final snapshot cannot be a prefix of later duplicate delta`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.done","output_index":0,"summary_index":0,"text":"Finished"}""",
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_real","summary_index":0,"delta":"Finished"}""",
+            """{"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_real","summary":[]}]}}"""
+        )
+        assertEquals("Finished", message.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+    }
+
+    @Test
+    fun `conflicting explicit identity never steals another summary index binding`() {
+        val message = publicSummaryFrames(
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_first","output_index":0,"summary_index":0,"delta":"A"}""",
+            """{"type":"response.reasoning_summary_text.delta","item_id":"rs_other","output_index":0,"summary_index":0,"delta":"B"}""",
+            """{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"+"}""",
+            "[DONE]"
+        )
+        val parts = message.parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertEquals(listOf("A+", "B"), parts.map { it.reasoning })
+        assertEquals(listOf("rs_first", "rs_other"), parts.map { it.metadataAs<OpenAIReasoningMetadata>()?.reasoningId })
+    }
+
+    @Test
+    fun `non streaming missing provider identity keeps only public summary locally`() {
+        val raw = """{"id":"resp_1","model":"test-model","status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Public"}],"encrypted_content":"opaque","content":[{"type":"reasoning_text","text":"private transport"}]}]}"""
+        val message = api.parseResponseOutput(json.parseToJsonElement(raw).jsonObject).message
+        val part = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Public", part.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, part.reasoningType)
+        assertEquals(null, part.metadataAs<OpenAIReasoningMetadata>()?.reasoningId)
+        assertTrue(api.buildMessages(listOf(message)).isEmpty())
+    }
+
     private fun reasoningItemEvent(type: String, encryptedContent: String? = null) = buildJsonObject {
         put("type", type)
         put("item", buildJsonObject {

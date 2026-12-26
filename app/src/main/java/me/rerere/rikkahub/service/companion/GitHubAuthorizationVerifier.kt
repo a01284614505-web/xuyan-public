@@ -34,6 +34,21 @@ internal fun initialGitHubAuthMode(project: GitHubProjectApp?, grant: GitHubGran
 
 internal enum class GitHubVerificationResult { OK, ACCOUNT, INSTALLATION, REPOSITORY }
 
+/** Only GitHub-authorized names, not public repository guesses. Never includes credentials. */
+internal data class GitHubRepositoryDiscovery(
+    val status: GitHubVerificationResult,
+    val repositories: Set<String> = emptySet(),
+    val complete: Boolean = true,
+)
+
+internal const val MAX_GITHUB_GRANT_REPOSITORIES = 30
+
+internal fun selectDiscoveredRepositories(current: Set<String>, repositories: Set<String>, all: Boolean): Set<String> {
+    if (!all) return emptySet()
+    return if (repositories.size <= MAX_GITHUB_GRANT_REPOSITORIES && repositories.all(::isRepository)) repositories
+    else current.intersect(repositories)
+}
+
 /**
  * Validate the *whole* local repository allowlist before writing a credential.
  * For App device credentials also verify membership in the App's installations.
@@ -63,7 +78,7 @@ internal class GitHubAuthorizationVerifier(
 
     private suspend fun verifyBound(grant: GitHubGrant, expectedAppSlug: String?): GitHubVerificationResult {
         val repos = grant.repositories
-        if (repos.isEmpty() || repos.size > 30 || repos.any { !isRepository(it) }) return GitHubVerificationResult.REPOSITORY
+        if (repos.isEmpty() || repos.size > MAX_GITHUB_GRANT_REPOSITORIES || repos.any { !isRepository(it) }) return GitHubVerificationResult.REPOSITORY
         if (objectAt(url("user"), grant.token)?.str("login").isNullOrBlank()) return GitHubVerificationResult.ACCOUNT
         val targets = repos.mapTo(linkedSetOf()) { it.lowercase() }
         if (grant.browserAuthorized && !verifyInstalled(grant.token, targets, expectedAppSlug)) return GitHubVerificationResult.INSTALLATION
@@ -74,6 +89,64 @@ internal class GitHubAuthorizationVerifier(
         }
         return GitHubVerificationResult.OK
     }
+
+    /**
+     * Enumerate the intersection of the authenticated user's and this App's installations.
+     * This is intentionally independent from the local assistant/model/repository grant.
+     * Fail closed on invalid pages, and distinguish a bounded partial result from a full list.
+     */
+    suspend fun discoverRepositories(token: String, expectedAppSlug: String? = null): GitHubRepositoryDiscovery =
+        withTimeoutOrNull(120_000L) { discoverBound(token, expectedAppSlug) }
+            ?: GitHubRepositoryDiscovery(GitHubVerificationResult.REPOSITORY)
+
+    private fun readableInstallation(installation: JsonObject, expectedAppSlug: String?): Boolean {
+        if (expectedAppSlug != null && !installation.str("app_slug").equals(expectedAppSlug, ignoreCase = true)) return false
+        val permissions = installation["permissions"] as? JsonObject ?: return false
+        if (listOf("metadata", "contents", "issues").any { permissions.str(it) != "read" } ||
+            permissions.values.any { (it as? JsonPrimitive)?.contentOrNull in setOf("write", "admin") }) return false
+        return installation["suspended_at"] == null || installation["suspended_at"] == JsonNull
+    }
+
+    private suspend fun discoverBound(token: String, expectedAppSlug: String?): GitHubRepositoryDiscovery {
+        if (objectAt(url("user"), token)?.str("login").isNullOrBlank())
+            return GitHubRepositoryDiscovery(GitHubVerificationResult.ACCOUNT)
+        val repositories = linkedSetOf<String>()
+        var requests = 0
+        var complete = true
+        fun partial() = GitHubRepositoryDiscovery(GitHubVerificationResult.OK, repositories.toSet(), complete = false)
+        fun failed() = GitHubRepositoryDiscovery(GitHubVerificationResult.INSTALLATION)
+        for (page in 1..maxPages) {
+            if (++requests > 80) return partial()
+            val installs = objectAt(paged(url("user", "installations"), page), token)
+                ?.get("installations") as? JsonArray ?: return failed()
+            for (item in installs) {
+                val installation = item as? JsonObject ?: return failed()
+                if (!readableInstallation(installation, expectedAppSlug)) continue
+                val owner = (installation["account"] as? JsonObject)?.str("login")?.lowercase() ?: continue
+                val id = (installation["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 } ?: continue
+                for (rp in 1..maxPages) {
+                    if (++requests > 80) return partial()
+                    val list = objectAt(paged(url("user", "installations", id.toString(), "repositories"), rp), token)
+                        ?.get("repositories") as? JsonArray ?: return failed()
+                    list.forEach { repo ->
+                        val name = (repo as? JsonObject)?.str("full_name")?.lowercase() ?: return@forEach
+                        if (isRepository(name) && name.substringBefore('/') == owner) repositories += name
+                    }
+                    if (list.size < pageSize) break
+                    if (rp == maxPages) complete = false
+                }
+            }
+            if (installs.size < pageSize) break
+            if (page == maxPages) complete = false
+        }
+        return GitHubRepositoryDiscovery(GitHubVerificationResult.OK, repositories.toSet(), complete)
+    }
+
+    /** Check live App membership, never rely on a successful public-repo GET. */
+    suspend fun isInstalledRepository(token: String, repository: String): Boolean =
+        isRepository(repository) && (withTimeoutOrNull(120_000L) {
+            verifyInstalled(token, setOf(repository.lowercase()), null)
+        } ?: false)
 
     private suspend fun verifyInstalled(token: String, targets: Set<String>, expectedAppSlug: String?): Boolean {
         val remaining = targets.toMutableSet()
@@ -87,18 +160,14 @@ internal class GitHubAuthorizationVerifier(
                 val installation = item as? JsonObject ?: return false
                 val account = (installation["account"] as? JsonObject)?.str("login")?.lowercase() ?: continue
                 if (account !in owners) continue
-                if (expectedAppSlug != null && !installation.str("app_slug").equals(expectedAppSlug, ignoreCase = true)) continue
-                val permissions = installation["permissions"] as? JsonObject ?: continue
-                if (listOf("metadata", "contents", "issues").any { permissions.str(it) != "read" } ||
-                    permissions.values.any { (it as? JsonPrimitive)?.contentOrNull in setOf("write", "admin") }) continue
-                if (installation["suspended_at"] != null && installation["suspended_at"] != JsonNull) continue
+                if (!readableInstallation(installation, expectedAppSlug)) continue
                 val id = (installation["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 } ?: continue
                 for (rp in 1..maxPages) {
                     if (++requests > 80) return false
                     val list = objectAt(paged(url("user", "installations", id.toString(), "repositories"), rp), token)
                         ?.get("repositories") as? JsonArray ?: return false
                     list.forEach { repo ->
-                        (repo as? JsonObject)?.str("full_name")?.lowercase()?.let { remaining.remove(it) }
+                        (repo as? JsonObject)?.str("full_name")?.lowercase()?.takeIf { it.substringBefore('/') == account }?.let { remaining.remove(it) }
                     }
                     if (remaining.isEmpty()) return true
                     if (list.size < pageSize) break

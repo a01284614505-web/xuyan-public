@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xuyan_intro_title">歡迎使用續演</string>
+    <string name="xuyan_intro_attribution">續演是基於 RikkaHub 獨立開發的專案，並非 RikkaHub 官方版本。在原生 Android 客戶端的基礎上，續演新增以下功能：</string>
+    <string name="xuyan_intro_chat_title">能夠延續的聊天</string>
+    <string name="xuyan_intro_chat_body">自選模型和助手，支援本機草稿及對話分支，並可選擇啟用連續回覆及雙向即時文字交流。</string>
+    <string name="xuyan_intro_rp_title">角色扮演與創作</string>
+    <string name="xuyan_intro_rp_body">匯入角色卡及相容的酒館預設，選擇開場並設定獨立劇情體驗。腳本與排版美化僅支援相容的格式。</string>
+    <string name="xuyan_intro_companion_title">專屬陪伴助手</string>
+    <string name="xuyan_intro_companion_body">依需求啟用獨立陪伴助手，自選模型、記憶權限及勿擾設定。主動聯絡功能為選用。</string>
+    <string name="xuyan_intro_update_title">獨立應用程式更新</string>
+    <string name="xuyan_intro_update_body">續演公開更新來源為 a01284614505-web/xuyan-public，無需 GitHub Token，APK 仍需驗證。可在「設定 → 關於」更改更新選項。</string>
+    <string name="xuyan_intro_reopen_hint">隨時可在「設定 → 關於」重新查看這份介紹。</string>
+    <string name="xuyan_intro_done">知道了</string>
+    <string name="xuyan_intro_skip">略過</string>
+</resources>

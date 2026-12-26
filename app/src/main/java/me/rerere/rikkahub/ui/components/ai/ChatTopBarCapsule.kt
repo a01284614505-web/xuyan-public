@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.ui.theme.MIN_BLUR_SDK
+import me.rerere.rikkahub.ui.theme.LocalReadingTheme
 import me.rerere.rikkahub.ui.theme.ReadingTheme
 
 // 顶部栏按钮的浮动胶囊容器，背景效果与底部输入框保持一致；
@@ -32,14 +33,15 @@ fun ChatTopBarCapsule(
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val glass = LocalReadingTheme.current.glass
     val effective = ReadingTheme.STANDARD.inputEffect(displaySetting)
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (glass && effective.enableBlurEffect) 0.78f else 1f)
     val animatedAlpha by animateFloatAsState(
-        targetValue = if (showBackground) 1f else 0f,
+        targetValue = if (showBackground || glass) 1f else 0f,
         label = "ChatTopBarCapsuleBackground",
     )
-    val backgroundAlpha = if (Build.VERSION.SDK_INT < MIN_BLUR_SDK) {
-        if (showBackground) 1f else 0f
+    val backgroundAlpha = if (Build.VERSION.SDK_INT < MIN_BLUR_SDK || !effective.enableBlurEffect) {
+        if (showBackground || glass) 1f else 0f
     } else animatedAlpha
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         if (backgroundAlpha > 0f) {

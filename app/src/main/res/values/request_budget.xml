@@ -1,17 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="request_budget_title">Request safeguards</string>
-    <string name="request_budget_limit">Estimated maximum input tokens (0 = model context limit only)</string>
-    <string name="request_budget_explanation">Every model request, including tool continuations and retries, is checked. The local estimate includes text, tools and approximate media allowances, but not gateway-added context. This is not an account quota. History is not automatically shortened by this safeguard.</string>
+    <string name="request_budget_limit">Last measured context threshold (0 = off)</string>
+    <string name="request_budget_explanation">Uses the last input and output token counts reported by the provider. Unsent request size is unknown; no token estimate is generated. Search limits remain independent.</string>
     <string name="request_budget_search_count">Search results sent to the model per lookup</string>
     <string name="request_budget_search_explanation">Search previews also obey byte and whole-turn limits and may be shorter. The model can read retrieved text by result ID in pages without another search. Original results remain in conversation history. Provider-native search is not under client control.</string>
-    <string name="request_budget_alert_title">Large request paused before sending</string>
-    <string name="request_budget_alert_message">Estimated %1$d tokens; current limit %2$d. Choose how to proceed. This local estimate is not an account quota.</string>
-    <string name="request_budget_alert_preserve">Removal applies to this request only. Original history, user text and active tool pairs remain. If the estimate is still over the limit, you will be asked again.</string>
-    <string name="request_budget_remove_search">Remove historical search results once</string>
-    <string name="request_budget_remove_tools">Remove completed historical tool calls and results once</string>
+    <string name="request_budget_alert_title">Last measured context exceeds threshold</string>
+    <string name="request_budget_alert_message">Last measured context: %1$d tokens; reminder threshold: %2$d. Unsent request usage is unknown. This is not an account quota.</string>
+    <string name="request_budget_alert_preserve">Removal changes only the outbound copy. Original history, user text and active tool pairs remain. The next provider response supplies updated actual usage.</string>
+    <string name="request_budget_remove_search">Omit historical search results this turn</string>
+    <string name="request_budget_remove_tools">Omit completed historical tool calls and results this turn</string>
     <string name="request_budget_send_once">Send this request once anyway</string>
-    <string name="request_budget_hard_limit">The declared model context limit is exceeded; sending anyway is unavailable.</string>
+    <string name="request_budget_hard_limit">The provider context limit still applies.</string>
     <string name="request_budget_search_characters">Initial search preview characters per result (100–10000)</string>
     <string name="request_budget_search_preview_status">Indexed extracts (local algorithm, not AI summaries). Text may be limited; tap the result to open its source, or the assistant can read cached pages by ID.</string>
+    <string name="request_budget_source_conversation">Conversation: %1$s</string>
+    <string name="request_budget_source_unnamed">Untitled conversation</string>
+    <string name="request_budget_source_assistant">Assistant: %1$s</string>
+    <string name="request_budget_source_unknown_assistant">Unnamed assistant</string>
+    <string name="request_budget_queue_count">%1$d other requests waiting</string>
+    <string name="request_budget_send_turn">Continue this turn without repeated prompts</string>
+    <string name="request_budget_next_reminder">Ask again this turn above %1$d measured tokens (increase by 25%% or 4096, whichever is larger).</string>
+    <string name="request_budget_timeout_info">Automatically cancels %1$d seconds after the request was submitted.</string>
+    <string name="request_budget_no_search">No removable historical search results.</string>
+    <string name="request_budget_no_tools">No removable historical tool calls or results.</string>
+    <string name="request_budget_strict_title">Strict context budget approval</string>
+    <string name="request_budget_strict_description">Off by default: a non-blocking reminder at the first measured crossing and substantial growth. On: each over-budget turn waits for approval; this is not a preflight token counter. Real tool permissions are unchanged.</string>
+    <string name="request_budget_notice_title">Context reminder</string>
+    <string name="request_budget_window_notice">Approaching the configured model window</string>
+    <string name="request_budget_model_window">Configured model window: %1$d tokens; output reserve: %2$d. This is advisory, not a measured limit for the next request.</string>
+    <string name="request_budget_notice_continues">Generation continues. You can compact history or adjust context settings when needed.</string>
+    <string name="request_budget_notice_dismiss">Dismiss</string>
 </resources>

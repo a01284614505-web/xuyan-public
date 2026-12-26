@@ -15,6 +15,9 @@ data class RpExtensions(
     val replies: List<RpReply> = emptyList(),
     val rules: List<RpRule> = emptyList(),
     val rulesEnabled: Boolean = false,
+    val visualRulesEnabled: Boolean = true,
+    val directMarkup: Boolean = false,
+    val ruleImportIssues: List<String> = emptyList(),
     val choicesEnabled: Boolean = false,
     val interactiveHtml: Boolean = false,
     val presetSampling: Boolean = false,
@@ -48,6 +51,10 @@ data class RpRule(
     val choiceSpeaker: String = "",
     val choiceDraft: Boolean = false,
     val extendedRequest: Boolean = false,
+    val staticHtml: Boolean = false,
+    val trimStrings: List<String> = emptyList(),
+    val escapedFindMacros: Boolean = false,
+    val extendedVisual: Boolean = false,
 )
 
 data class RpImport<T>(val accepted: List<T>, val issues: List<String>)
@@ -62,14 +69,30 @@ private fun JsonObject.flag(key: String): Boolean = when (this[key]) {
     else -> error("开关格式错误：$key")
 }
 
-private fun RpRule.compile(): Pattern {
-    require(expression.length in 1..384 && replacement.length <= 1024) { "表达式或替换文本过长" }
+private val roleMacro = Regex("\\{\\{(user|char)\\}\\}", RegexOption.IGNORE_CASE)
+private val anyMacro = Regex("\\{\\{[^{}]*\\}\\}")
+private fun RpProfile.expandRole(name: String) = if (name.equals("char", true)) character.take(256) else user.take(256)
+
+private fun RpRule.compile(profile: RpProfile = RpProfile("user", "char")): Pattern {
+    require(expression.length in 1..2048 && replacement.length <= (if (staticHtml && display && !request) 32768 else 1024)) {
+        "表达式或替换文本过长"
+    }
+    require(!staticHtml || display && !request) { "HTML 美化只能应用于显示" }
+    require(Regex("\\$[0-9&$<]|\\{\\{").findAll(replacement).take(129).count() <= 128) { "替换捕获次数超限" }
+    require(trimStrings.size <= 16 && trimStrings.all { it.isNotEmpty() && it.length <= 256 }) { "裁剪文本超限" }
     require(flags.length <= 4 && flags.all { it in "gims" }) { "仅支持 g/i/m/s" }
     require(user || assistant) { "缺少作用对象" }
     require(display || request) { "缺少作用范围" }
     val options = flags.filterNot { it == 'g' }
-    val pattern = Pattern.compile((if (options.isEmpty()) "" else "(?$options)") + expression)
-    require(!pattern.matcher("").find()) { "不支持空匹配" }
+    require(!escapedFindMacros || display && !request) { "动态查找宏只支持仅显示规则" }
+    val source = if (escapedFindMacros) roleMacro.replace(expression) {
+        Pattern.quote(profile.expandRole(it.groupValues[1]))
+    } else expression
+    require(source.length <= 4096) { "展开后的表达式过长" }
+    val pattern = Pattern.compile((if (options.isEmpty()) "" else "(?$options)") + source)
+    // SillyTavern commonly wraps/removes an entire non-empty message.
+    // Whitelist the exact anchored form, not arbitrary zero-width matches.
+    require(!pattern.matcher("").find() || expression == "^([\\s\\S]*)$") { "不支持空匹配" }
     return pattern
 }
 
@@ -122,28 +145,52 @@ object RpExtensionImporter {
         val maximum = depth("maxDepth", Int.MAX_VALUE)
         require(minimum <= maximum) { "深度范围错误" }
         val replace = item.string("replaceString") ?: error("缺少 replaceString")
+        require(raw.length <= 2058 && replace.length <= 32768) { "规则过长" }
         val choice = raw.contains("<small>", true) && raw.contains("tips") &&
             (1..4).all { raw.contains(it.toString() + "️⃣") } &&
             (replace.contains("/trigger") || replace.contains("/setinput ")) && replace.contains("option-btn")
         val speaker = if (choice) Regex("/sendas +name=([^\\s|$]{1,64}) +compact=true").find(replace)?.groupValues?.get(1).orEmpty() else ""
-        require((item["trimStrings"] == null || item["trimStrings"] == JsonArray(emptyList())) &&
-            (choice || item["substituteRegex"] == null || item["substituteRegex"] == JsonPrimitive(0))
-        ) { "未支持裁剪或动态表达式" }
         val visual = item.flag("markdownOnly")
         val prompt = item.flag("promptOnly")
-        require(visual || prompt) { "暂不支持修改原始存档的规则" }
-        require(choice || !Regex("(?i)<(?:script|iframe|style|html|body|div|button)\\b").containsMatchIn(replace)) {
-            "交互式模板需要单独适配，未执行"
+        require(visual || prompt) { "未限定显示或请求的规则会修改原始存档，未导入" }
+        val trims = when (val rawTrims = item["trimStrings"]) {
+            null -> emptyList()
+            is JsonArray -> rawTrims.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content
+                ?: error("trimStrings 必须为字符串数组") }
+            else -> error("trimStrings 格式错误")
         }
+        require(trims.size <= 16 && trims.all { it.isNotEmpty() && it.length <= 256 &&
+            anyMacro.findAll(it).all { token -> roleMacro.matches(token.value) } }) { "裁剪文本超限或包含未知宏" }
+        require(!prompt || trims.isEmpty()) { "请求规则暂不支持裁剪字符串" }
+        val escapedMacros = item["substituteRegex"] == JsonPrimitive(2)
+        require(choice || item["substituteRegex"] == null || item["substituteRegex"] == JsonPrimitive(0) ||
+            escapedMacros && visual && !prompt) {
+            "未支持请求宏或未转义动态查找表达式"
+        }
+        if (escapedMacros) require(anyMacro.findAll(raw).all { roleMacro.matches(it.value) }) { "查找表达式含未知宏" }
+        val staticHtml = !choice && RpStaticBeauty.isTemplate(replace)
+        require(choice || !RpStaticBeauty.hasActiveMarkup(replace)) { "主动脚本、页面导航或互动模板未执行" }
+        require(!staticHtml || visual && !prompt) { "HTML 美化只接受仅显示规则，不会送给模型" }
         val expression = if (slash == null) raw else raw.substring(1, slash)
         val flags = if (slash == null) "" else raw.substring(slash + 1)
-        val extended = prompt && !visual && listOf("(?=", "(?!", "(?<=", "(?<!").any { it in expression }
-        require(expression.length <= 2048 && flags.length <= 4 && flags.all { it in "gims" }) { "表达式或标志不支持" }
-        require(choice || (!replace.contains("{{") && !Regex("\\$(?![0-9&$])").containsMatchIn(replace))) { "替换宏不兼容" }
+        val lookaround = listOf("(?=", "(?!", "(?<=", "(?<!").any { it in expression }
+        val backref = Regex("\\\\(?:[1-9]|k<)").containsMatchIn(expression)
+        val extended = prompt && !visual && lookaround
+        val extendedVisual = visual && !prompt && (lookaround || backref || flags.any { it in "uy" })
+        require(expression.length in 1..2048 && flags.length <= 6 && flags.toSet().size == flags.length &&
+            flags.all { it in if (extendedVisual) "gimsuy" else "gims" }) { "表达式或标志不支持" }
+        val replacement = if (visual && !prompt) replace.replace(Regex("\\{\\{match}}", RegexOption.IGNORE_CASE)) { "\$0" } else replace
+        val extraVisual = visual && !prompt
+        require(choice || (if (extraVisual) {
+            anyMacro.findAll(replacement).all { roleMacro.matches(it.value) } &&
+                !Regex("\\$(?![0-9&$]|<[a-zA-Z0-9_]+>)").containsMatchIn(replacement)
+        } else !replacement.contains("{{") && !Regex("\\$(?![0-9&$])").containsMatchIn(replacement))) {
+            "替换宏不兼容"
+        }
         RpRule(
             name = item.string("scriptName").orEmpty().take(80),
             expression = expression,
-            replacement = if (choice) "" else replace,
+            replacement = if (choice) "" else replacement,
             flags = flags,
             worldInfo = JsonPrimitive(5) in placement,
             choiceTemplate = choice, choiceSpeaker = speaker, extendedRequest = extended,
@@ -151,9 +198,10 @@ object RpExtensionImporter {
             user = JsonPrimitive(1) in placement, assistant = JsonPrimitive(2) in placement,
             display = visual, request = prompt, enabled = !item.flag("disabled"),
             minDepth = minimum, maxDepth = maximum, runOnEdit = item.flag("runOnEdit"),
+            staticHtml = staticHtml, trimStrings = trims, escapedFindMacros = escapedMacros, extendedVisual = extendedVisual,
         ).also {
-            if (!extended && !choice) it.compile()
-            if (extended) require(replace.length <= 1024) { "替换过长" }
+            if (!extended && !extendedVisual && !choice) it.compile()
+            if (extended || extendedVisual) require(replace.length <= if (staticHtml) 32768 else 1024) { "替换过长" }
         }
     }
 
@@ -167,7 +215,7 @@ object RpExtensionImporter {
 
 object RpExtensionEngine {
     private val macro = Regex("\\{\\{(user|char)\\}\\}", RegexOption.IGNORE_CASE)
-    private val reference = Regex("\\$([0-9]{1,2}|&|\\$)")
+    private val reference = Regex("\\$([0-9]{1,3}|&|\\$|<[a-zA-Z0-9_]+>)|\\{\\{(user|char)\\}\\}", RegexOption.IGNORE_CASE)
 
     /** Returns text only. No dispatch, input injection, HTML rendering or script evaluation. */
     fun draft(config: RpConfig, index: Int): String? {
@@ -179,15 +227,18 @@ object RpExtensionEngine {
         }.take(16384)
     }
 
-    private class Pipeline(config: RpConfig, request: Boolean, val warnings: MutableSet<String>) {
+    private class Pipeline(config: RpConfig, request: Boolean, val warnings: MutableSet<String>,
+        private val htmlMarker: String = java.util.UUID.randomUUID().toString(), private val finalizeHtml: Boolean = true) {
+        private val profile = config.profile
         private val rules = config.extensions.rules.filter {
-            config.extensions.rulesEnabled && it.enabled && !it.choiceTemplate && !it.extendedRequest && (if (request) it.request else it.display)
+            config.extensions.rulesEnabled && it.enabled && !it.choiceTemplate && !it.extendedRequest && !it.extendedVisual &&
+                (if (request) it.request && !it.staticHtml else it.display && config.extensions.visualRulesEnabled)
         }.let {
-            if (it.size > 32) warnings += "仅运行前 32 条正则"
-            it.take(32)
+            if (it.size > 64) warnings += "仅运行前 64 条正则"
+            it.take(64)
         }.mapNotNull {
             try {
-                it to it.compile()
+                it to it.compile(profile)
             } catch (_: RuntimeException) {
                 warnings += "无效正则，已跳过：" + it.name
                 null
@@ -196,6 +247,8 @@ object RpExtensionEngine {
         private var work = 2_000_000
 
         fun transform(raw: String, user: Boolean, depth: Int, editing: Boolean = false): String {
+            // Do not synthesize messages or apply zero-width matches to empty input.
+            if (raw.isEmpty()) return raw
             var value = raw
             for ((rule, pattern) in rules) {
                 if (depth !in rule.minDepth..rule.maxDepth || (editing && !rule.runOnEdit)) continue
@@ -206,40 +259,128 @@ object RpExtensionEngine {
                 }
                 work -= value.length + 1
                 try {
-                    val m = pattern.matcher(value)
+                    if (value.isEmpty()) continue
                     val out = StringBuilder()
-                    var last = 0
                     var matches = 0
-                    while (m.find()) {
-                        require(++matches <= 512 && m.end() > m.start())
-                        out.append(value, last, m.start())
-                        var begin = 0
-                        for (token in reference.findAll(rule.replacement)) {
-                            out.append(rule.replacement, begin, token.range.first)
-                            val id = token.groupValues[1]
-                            when (id) {
-                                "$" -> out.append('$')
-                                "&" -> out.append(m.group())
-                                else -> out.append(m.group(id.toInt()).orEmpty())
-                            }
-                            require(out.length <= 65536)
-                            begin = token.range.last + 1
+                    for ((part, opaque) in RpStaticBeauty.parts(value, htmlMarker)) {
+                        if (opaque || ('g' !in rule.flags && matches > 0)) {
+                            out.append(part)
+                            continue
                         }
-                        out.append(rule.replacement, begin, rule.replacement.length)
+                        val m = pattern.matcher(part)
+                        var last = 0
+                        while (m.find()) {
+                            require(++matches <= 512 && m.end() > m.start())
+                            out.append(part, last, m.start())
+                            out.append(replaceMatch(rule, profile, htmlMarker) { id ->
+                                when {
+                                    id == "&" -> m.group()
+                                    id.startsWith("<") -> runCatching { m.group(id.drop(1).dropLast(1)) }.getOrNull().orEmpty()
+                                    else -> id.toIntOrNull()?.takeIf { it <= m.groupCount() }?.let { m.group(it) }.orEmpty()
+                                }
+                            })
+                            require(out.length <= 65536)
+                            last = m.end()
+                            if ('g' !in rule.flags) break
+                        }
+                        out.append(part, last, part.length)
                         require(out.length <= 65536)
-                        last = m.end()
-                        if ('g' !in rule.flags) break
                     }
-                    if (matches > 0) {
-                        require(out.length + value.length - last <= 65536)
-                        value = out.append(value, last, value.length).toString()
-                    }
+                    if (matches > 0) value = out.toString()
                 } catch (_: RuntimeException) {
                     warnings += "替换失败或超过上限，已跳过：" + rule.name
                 }
             }
-            return value
+            return if (finalizeHtml && rules.any { it.first.staticHtml }) {
+                try {
+                    RpStaticBeauty.toMarkdown(value, htmlMarker)
+                } catch (_: RuntimeException) {
+                    warnings += "HTML 美化超限或结构不兼容，保留原文"
+                    raw
+                }
+            } else value
         }
+    }
+
+    /** Shared replacement semantics; the regex matcher supplies captured values only. */
+    internal fun replaceMatch(rule: RpRule, profile: RpProfile, marker: String, capture: (String) -> String): String {
+        val replaced = StringBuilder()
+        var begin = 0
+        for (token in reference.findAll(rule.replacement)) {
+            replaced.append(rule.replacement, begin, token.range.first)
+            val id = token.groupValues[1]
+            val macroName = token.groupValues[2]
+            if (id == "$") replaced.append('$') else {
+                val group = if (macroName.isNotEmpty()) profile.expandRole(macroName) else capture(id)
+                val trimmed = if (macroName.isNotEmpty()) group else rule.trimStrings.fold(group) { current, trim ->
+                    val literal = roleMacro.replace(trim) { profile.expandRole(it.groupValues[1]) }
+                    if (literal.isEmpty()) current else current.replace(literal, "")
+                }
+                replaced.append(if (rule.staticHtml) RpStaticBeauty.escapeCapture(rule.replacement, token.range.first, trimmed) else trimmed)
+            }
+            require(replaced.length <= 65536)
+            begin = token.range.last + 1
+        }
+        replaced.append(rule.replacement, begin, rule.replacement.length)
+        require(replaced.length <= 65536)
+        return if (rule.staticHtml) RpStaticBeauty.mark(replaced.toString(), marker) else replaced.toString()
+    }
+
+    /** Advanced ECMAScript rules run only as data in the pre-bounded regex engine. */
+    suspend fun viewCompatible(config: RpConfig, raw: String, user: Boolean = false,
+        complete: Boolean = true, depth: Int = 0, editing: Boolean = false): RpView {
+        if (!config.enabled || !complete || !config.extensions.rulesEnabled || !config.extensions.visualRulesEnabled) {
+            return view(config, raw, user, complete, depth, editing)
+        }
+        val rules = config.extensions.rules.filter {
+            it.enabled && it.display && !it.choiceTemplate && !it.extendedRequest &&
+                depth in it.minDepth..it.maxDepth && (!editing || it.runOnEdit) && (if (user) it.user else it.assistant)
+        }.take(64)
+        if (rules.none { it.extendedVisual }) return view(config, raw, user, complete, depth, editing)
+        val warnings = linkedSetOf<String>()
+        val marker = java.util.UUID.randomUUID().toString()
+        // At most four bounded JS evaluations per displayed part. The linear
+        // engine is still used for ordinary expressions, preserving import order.
+        var jsBudget = 4
+        var work = 2_000_000
+        var value = raw
+        for (rule in rules) {
+            if (value.isEmpty()) break
+            work -= value.length + 1
+            if (work < 0 || value.length > 65536) {
+                warnings += "超过正则处理上限，保留原文"
+                return finishView(config, raw, user, warnings)
+            }
+            if (rule.extendedVisual) {
+                try {
+                    val out = StringBuilder()
+                    var changed = false
+                    for ((part, opaque) in RpStaticBeauty.parts(value, marker)) {
+                        if (opaque || part.isEmpty() || ('g' !in rule.flags && changed)) {
+                            out.append(part)
+                            continue
+                        }
+                        if (jsBudget-- <= 0) {
+                            warnings += "高级显示正则超出单条消息预算，已跳过：" + rule.name
+                            out.append(part)
+                            continue
+                        }
+                        val result = RpVisualRegex.transform(rule, config.profile, part, marker)
+                        changed = changed || result != part
+                        out.append(result)
+                        require(out.length <= 65536)
+                    }
+                    value = out.toString()
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { warnings += "高级显示正则不兼容或超时，已跳过：" + rule.name }
+            } else {
+                val ext = config.extensions.copy(rules = listOf(rule))
+                value = Pipeline(config.copy(extensions = ext), false, warnings, marker, false).transform(value, user, depth, editing)
+            }
+        }
+        val text = try { RpStaticBeauty.toMarkdown(value, marker) }
+        catch (_: RuntimeException) { warnings += "HTML 美化超限或结构不兼容，保留原文"; raw }
+        return finishView(config, text, user, warnings)
     }
 
     internal fun request(config: RpConfig, history: List<UIMessage>, warnings: MutableSet<String>): List<UIMessage> {
@@ -271,7 +412,8 @@ object RpExtensionEngine {
     fun choices(config: RpConfig, raw: String, complete: Boolean = true): Choices? {
         if (!config.enabled || !config.extensions.choicesEnabled || !complete || raw.length > 65536) return null
         if (config.extensions.rules.any { it.choiceTemplate } &&
-            (!config.extensions.rulesEnabled || config.extensions.rules.none { it.enabled && it.choiceTemplate })) return null
+            (!config.extensions.rulesEnabled || !config.extensions.visualRulesEnabled ||
+                config.extensions.rules.none { it.enabled && it.choiceTemplate })) return null
         val start = raw.lastIndexOf("<small>", ignoreCase = true)
         if (start < 0) return null
         val close = raw.indexOf("</small>", start, ignoreCase = true)
@@ -298,6 +440,10 @@ object RpExtensionEngine {
         if (!config.enabled || !complete) return RpView(raw, null, emptyList())
         val warnings = linkedSetOf<String>()
         val text = Pipeline(config, false, warnings).transform(raw, user, depth, editing)
+        return finishView(config, text, user, warnings)
+    }
+
+    private fun finishView(config: RpConfig, text: String, user: Boolean, warnings: Set<String>): RpView {
         if (!config.extensions.statusEnabled || user) return RpView(text, null, warnings.toList())
         val start = text.lastIndexOf("<status>")
         val end = if (start < 0) -1 else text.indexOf("</status>", start + 8)

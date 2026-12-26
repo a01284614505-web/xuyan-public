@@ -1,6 +1,11 @@
 package me.rerere.rikkahub.utils
 
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -118,5 +123,40 @@ class XuyanUpdateTest {
         assertEquals(XUYAN_RELEASES, privateConfig.releasePage)
         assertEquals("https://github.com/owner/releases-repo/releases", publicConfig.releasePage)
         assertEquals("owner/releases-repo", publicConfig.repository)
+    }
+
+    @Test fun releaseArchiveChecksActualNativeAbiInsteadOfAssetNameAlone() {
+        val file = Files.createTempFile("xuyan-abi-test-", ".apk").toFile()
+        try {
+            ZipOutputStream(file.outputStream()).use { archive ->
+                archive.putNextEntry(ZipEntry("lib/x86_64/example.so"))
+                archive.write(byteArrayOf(1, 2, 3))
+                archive.closeEntry()
+            }
+            assertFalse(matchesReleaseAbi(file, "Xuyan-RP-Play-3.3.1-205-arm64.apk", listOf("arm64-v8a")))
+            assertFalse(matchesReleaseAbi(file, "Xuyan-RP-Play-3.3.1-205-universal.apk", listOf("arm64-v8a")))
+            assertTrue(matchesReleaseAbi(file, "Xuyan-RP-Play-3.3.1-205-universal.apk", listOf("x86_64")))
+            assertTrue(matchesReleaseAbi(file, "Xuyan-RP-Play-3.3.1-205-x86_64.apk", listOf("x86_64")))
+            assertFalse(matchesReleaseAbi(file, "unexpected.apk", listOf("x86_64")))
+            file.writeText("not an apk")
+            assertFalse(matchesReleaseAbi(file, "Xuyan-RP-Play-3.3.1-205-x86_64.apk", listOf("x86_64")))
+        } finally { file.delete() }
+    }
+
+    @Test fun rechecksDownloadedFileDigestBeforeInstallerHandoff() = runBlocking {
+        val file = Files.createTempFile("xuyan-digest-test-", ".apk").toFile()
+        try {
+            val raw = byteArrayOf(1, 2, 3, 4)
+            val sha = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) }
+            val expected = UpdateDownload(1L, "Xuyan-RP-Play-3.3.1-205-arm64.apk", raw.size.toLong(), sha)
+            file.writeBytes(raw)
+            assertTrue(matchesReleaseDigest(file, expected))
+            file.writeBytes(byteArrayOf(1, 2, 3, 5))
+            assertFalse(matchesReleaseDigest(file, expected))
+            file.writeBytes(raw + 9.toByte())
+            assertFalse(matchesReleaseDigest(file, expected))
+            file.writeBytes(raw)
+            assertFalse(matchesReleaseDigest(file, expected.copy(sha256 = "invalid")))
+        } finally { file.delete() }
     }
 }

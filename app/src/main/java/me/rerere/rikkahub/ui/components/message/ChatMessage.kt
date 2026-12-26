@@ -181,7 +181,9 @@ fun ChatMessage(
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (!storyReading && !message.parts.isEmptyUIMessage()) {
+        val requestedAvatar = if (message.role == MessageRole.USER) settings.showUserAvatar
+            else settings.showModelIcon || settings.showModelName
+        if (!storyReading && !message.parts.isEmptyUIMessage() && (!reading.glass || requestedAvatar)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth(),
@@ -385,7 +387,8 @@ private fun MessagePartsBlock(
                         collapsedVisibleCount = collapsedVisibleCount,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
                         cardColors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
+                            containerColor = if (reading.glass && isReasoningOnlyBlock) Color.Transparent
+                                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
                         ),
                     ) { step ->
                         when (step) {

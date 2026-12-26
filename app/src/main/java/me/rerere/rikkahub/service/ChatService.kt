@@ -1135,21 +1135,32 @@ class ChatService internal constructor(
     private suspend fun runDuplex(session: ConversationSession, initialResumeNodeId: Uuid? = null): TurnResult {
         session.duplexRunning = true
         var resumeNodeId = initialResumeNodeId
+        var resumeAfterToolMessageId: Uuid? = null
         var followups = 0
         var last: TurnResult = TurnResult.Failed
         try {
             while (true) {
                 val delivery = duplexOptions(session) ?: return if (last == TurnResult.Failed) runTurn(session, resumeNodeId = resumeNodeId) else last
                 val step = DuplexStep()
+                step.resumeAfterToolMessageId = resumeAfterToolMessageId
                 last = runTurn(session, duplex = step, resumeNodeId = resumeNodeId)
                 resumeNodeId = null
-                if ((last as? TurnResult.Finished)?.reason != AgentFinishReason.Completed) return last
+                val reason = (last as? TurnResult.Finished)?.reason
+                val yielded = reason == AgentFinishReason.Paused && step.yieldedToolMessageId != null
+                if (reason != AgentFinishReason.Completed && !yielded) return last
                 session.duplexUnread.update { unread ->
                     (unread - step.observed).filterTo(mutableSetOf()) { id ->
                         session.state.value.currentMessages.any { it.id == id }
                     }
                 }
                 session.duplexInputKnown.update { it - step.observed }
+                // A tool batch is complete and persisted. Refresh the conversation snapshot and
+                // start a separate reply after the new user messages, not after the entire agent run.
+                resumeAfterToolMessageId = step.yieldedToolMessageId.takeIf { yielded }
+                if (yielded) {
+                    followups = 0
+                    continue
+                }
                 // A fresh user event may have arrived during the old request; it gets the next snapshot.
                 if (session.duplexUnread.value.isNotEmpty()) {
                     followups = 0
@@ -1272,7 +1283,15 @@ class ChatService internal constructor(
                         takePendingParts = session.inbox::takeNotices,
                         freshReply = target.fresh,
                         sequenceInstruction = if (duplex != null) DuplexStep.INSTRUCTION else if (sequence) options.instruction() else "",
+                        protectedHistoryFrom = duplex?.resumeAfterToolMessageId,
                         pauseAfterTools = pause@{ message ->
+                            // This hook runs only after every tool in the current model-issued
+                            // batch has a result. Never send half a call batch or replay a tool.
+                            if (duplex != null && duplex.hasIncomingInput(
+                                    session.duplexUnread.value, session.state.value.currentMessages)) {
+                                duplex.yieldedToolMessageId = message.id
+                                return@pause true
+                            }
                             if (!canCompress || compressionUseless) return@pause false
                             // 同一条回复只试一次，压缩失败后接着它写时不再重试
                             if (message.id == session.autoCompressedReplyId) return@pause false
@@ -1350,7 +1369,11 @@ class ChatService internal constructor(
                                     // Approval resumption targets its original node explicitly.
                                     session.update { latest ->
                                         if (duplex != null) {
-                                            previewDuplexMessage(event.message)?.let {
+                                            val visible = if (event.reason == AgentFinishReason.Paused &&
+                                                duplex.yieldedToolMessageId != null
+                                            ) parseDuplexMessage(event.message).message
+                                            else previewDuplexMessage(event.message)
+                                            visible?.let {
                                                 latest.upsertDuplexReply(replyNodeId, anchorNodeId, it)
                                             } ?: latest.removeDuplexPreview(replyNodeId, event.message.id)
                                         } else latest.upsertMessage(replyNodeId, event.message)
@@ -1367,7 +1390,7 @@ class ChatService internal constructor(
                             }
                         }
                     }
-                    if (finishReason != AgentFinishReason.Paused) break
+                    if (finishReason != AgentFinishReason.Paused || duplex?.yieldedToolMessageId != null) break
 
                     afterCompression = compressMidTurn(session)
                     // 压缩成功：检查点在末尾，新开一条回复；失败：接着刚才那条回复写

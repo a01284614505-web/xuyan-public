@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.ReasoningType
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Idea01
@@ -56,18 +57,13 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 
-enum class ReasoningCardState(val expanded: Boolean) {
-    Collapsed(false),
-    Preview(true),
-    Expanded(true),
-}
-
 @Stable
 private class ReasoningState(
     val scrollState: ScrollState,
     initialDuration: Duration,
+    initialExpandState: ReasoningCardState,
 ) {
-    var expandState by mutableStateOf(ReasoningCardState.Collapsed)
+    var expandState by mutableStateOf(initialExpandState)
     var duration by mutableStateOf(initialDuration)
 
     fun onExpandedChange(nextExpanded: Boolean, loading: Boolean) {
@@ -84,37 +80,38 @@ private fun rememberReasoningState(reasoning: UIMessagePart.Reasoning): Pair<Rea
     val settings = LocalSettings.current
     val loading = reasoning.finishedAt == null
     val scrollState = rememberScrollState()
+    val showThinking = settings.displaySetting.showThinkingContent
+    val autoCloseThinking = settings.displaySetting.autoCloseThinking
 
     val state = remember(reasoning.createdAt) {
         ReasoningState(
             scrollState = scrollState,
             initialDuration = reasoning.finishedAt?.let { it - reasoning.createdAt }
-                ?: (Clock.System.now() - reasoning.createdAt)
+                ?: (Clock.System.now() - reasoning.createdAt),
+            initialExpandState = initialReasoningCardState(loading, showThinking, autoCloseThinking),
         )
     }
 
+    // React to the loading transition, not every summary snapshot. A late provider
+    // correction must not collapse a card the reader has already opened manually.
+    LaunchedEffect(loading, showThinking, autoCloseThinking) {
+        state.expandState = resolveReasoningCardState(
+            state.expandState, loading, showThinking, autoCloseThinking
+        )
+    }
     LaunchedEffect(reasoning.reasoning, loading) {
-        if (loading) {
-            if (!state.expandState.expanded && settings.displaySetting.showThinkingContent)
-                state.expandState = ReasoningCardState.Preview
-            scrollState.animateScrollTo(scrollState.maxValue)
-        } else {
-            if (state.expandState.expanded) {
-                state.expandState = if (settings.displaySetting.autoCloseThinking)
-                    ReasoningCardState.Collapsed
-                else
-                    ReasoningCardState.Expanded
-            }
-        }
+        if (loading) scrollState.animateScrollTo(scrollState.maxValue)
     }
 
-    LaunchedEffect(loading) {
-        if (loading) {
+    val showTimer = reasoning.reasoningType != ReasoningType.SUMMARY_TEXT ||
+        state.expandState == ReasoningCardState.Expanded
+    LaunchedEffect(loading, showTimer) {
+        if (loading && showTimer) {
             while (isActive) {
                 state.duration = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
                 delay(50)
             }
-        } else {
+        } else if (!loading) {
             state.duration = (reasoning.finishedAt ?: reasoning.createdAt) - reasoning.createdAt
         }
     }
@@ -147,19 +144,22 @@ private fun ReasoningContent(
                     contentModifier
                         .graphicsLayer { alpha = 0.99f }
                         .drawWithCache {
-                            val brush = Brush.verticalGradient(
+                            val fade = reasoningFadeFraction(size.height, fadeHeight)
+                            // Zero-height layout and short one-line previews must never
+                            // generate NaN, out-of-range or reverse-ordered gradient stops.
+                            val brush = if (fade > 0f) Brush.verticalGradient(
                                 startY = 0f,
                                 endY = size.height,
                                 colorStops = arrayOf(
                                     0.0f to Color.Transparent,
-                                    (fadeHeight / size.height) to Color.Black,
-                                    (1 - fadeHeight / size.height) to Color.Black,
+                                    fade to Color.Black,
+                                    (1f - fade) to Color.Black,
                                     1.0f to Color.Transparent
                                 )
-                            )
+                            ) else null
                             onDrawWithContent {
                                 drawContent()
-                                drawRect(
+                                if (brush != null) drawRect(
                                     brush = brush,
                                     size = Size(size.width, size.height),
                                     blendMode = BlendMode.DstIn,
@@ -201,13 +201,22 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     collapsedAdaptiveWidth: Boolean = false,
 ) {
     val (state, loading) = rememberReasoningState(reasoning)
-    val thinkingTitle = reasoning.reasoning.extractThinkingTitle()
+    val showThinking = LocalSettings.current.displaySetting.showThinkingContent
+    val isSummary = reasoning.reasoningType == ReasoningType.SUMMARY_TEXT
+    val labelMode = reasoningLabelMode(reasoning.reasoningType, state.expandState, showThinking)
+    val thinkingTitle = if (isSummary) null else reasoning.reasoning.extractThinkingTitle()
     val showThinkingTitle = loading && thinkingTitle != null
     val chatFontFamily = LocalTextStyle.current.fontFamily
 
     ControlledChainOfThoughtStep(
         expanded = state.expandState == ReasoningCardState.Expanded,
-        onExpandedChange = { state.onExpandedChange(it, loading) },
+        onExpandedChange = {
+            if (isSummary && !it && !showThinking) {
+                state.expandState = ReasoningCardState.Collapsed
+            } else {
+                state.onExpandedChange(it, loading)
+            }
+        },
         icon = {
             Icon(
                 imageVector = HugeIcons.Idea01,
@@ -217,7 +226,15 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             )
         },
         label = {
-            if (showThinkingTitle) {
+            if (labelMode == ReasoningLabelMode.SummaryPreview) {
+                SummaryPreviewLabel(reasoning, assistant, loading)
+            } else if (labelMode == ReasoningLabelMode.SummaryHidden) {
+                Text(
+                    text = stringResource(R.string.reasoning_public_summary),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = chatFontFamily),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            } else if (showThinkingTitle) {
                 ReasoningTitle(title = thinkingTitle!!)
             } else {
                 Text(
@@ -241,8 +258,9 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
                 )
             }
         },
-        collapsedAdaptiveWidth = collapsedAdaptiveWidth,
-        contentVisible = state.expandState != ReasoningCardState.Collapsed,
+        collapsedAdaptiveWidth = collapsedAdaptiveWidth && labelMode != ReasoningLabelMode.SummaryPreview,
+        contentVisible = if (isSummary) state.expandState == ReasoningCardState.Expanded
+            else state.expandState != ReasoningCardState.Collapsed,
         content = {
             ReasoningContent(
                 reasoning = reasoning,
@@ -256,6 +274,41 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     )
 }
 
+
+/** Compact, bounded, rolling text; no animated timer or duplicate summary body. */
+@Composable
+private fun SummaryPreviewLabel(
+    reasoning: UIMessagePart.Reasoning,
+    assistant: Assistant?,
+    loading: Boolean,
+) {
+    val text = summaryPreviewTail(reasoning.reasoning.replaceRegexes(
+        assistant = assistant,
+        scope = AssistantAffectScope.ASSISTANT,
+        visual = true,
+    ))
+    val scroll = rememberScrollState()
+    val fontSizeRatio = LocalSettings.current.displaySetting.fontSizeRatio
+    val style = MaterialTheme.typography.bodySmall
+    LaunchedEffect(text, scroll.maxValue) {
+        // A layout pass may update maxValue after the chunk has arrived.
+        scroll.scrollTo(scroll.maxValue)
+    }
+    Text(
+        text = if (text.isBlank()) stringResource(R.string.reasoning_public_summary) else text,
+        style = style.copy(
+            fontFamily = LocalTextStyle.current.fontFamily,
+            fontSize = style.fontSize * fontSizeRatio,
+            lineHeight = style.lineHeight * fontSizeRatio,
+        ),
+        color = MaterialTheme.colorScheme.secondary,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 56.dp)
+            .verticalScroll(scroll)
+            .then(if (text.isBlank()) Modifier.shimmer(isLoading = loading) else Modifier),
+    )
+}
 
 @Composable
 private fun ReasoningTitle(title: String) {

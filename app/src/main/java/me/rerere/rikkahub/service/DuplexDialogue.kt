@@ -7,20 +7,6 @@ import kotlin.uuid.Uuid
 
 internal const val DuplexIdleStatus = "实时对话 · 等待新消息"
 
-/** Null means sleep until a real incoming message; zero means natural bubble delay. */
-internal data class DuplexNext(val delayMillis: Long? = null)
-
-internal class DuplexStep {
-    var observed: Set<Uuid> = emptySet()
-    var next: DuplexNext = DuplexNext()
-
-    companion object {
-        const val INSTRUCTION = """【续演实时对话】
-你与用户正在像即时通讯软件一样双向聊天；用户可能在你写消息时发送新内容，下次请求会把已发送的新内容和真实历史一起提供给你。每次只决定是否发一条独立消息，不要把长文机械切成多条。
-正文之后可另起一行附加一个控制标记：<xuyan:again/> 表示还有自然需要说的下一条；<xuyan:pause-10/> 表示等待约十秒后再判断是否补一句（支持 2 到 20 秒）；<xuyan:wait/> 表示等待新消息；<xuyan:silence/> 表示不发言。通常发一条后等待即可，不需要回应每一句，不要刷屏，也不要复述已经看见的消息。只有标记时不产生气泡。工具调用和审批保持原有格式。"""
-    }
-}
-
 internal data class DuplexDelivery(val message: UIMessage?, val next: DuplexNext)
 
 /** Accept only a terminal control marker from a realtime reply; default to waiting. */

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tool_archive_title">Local tool result storage</string>
+    <string name="tool_archive_explanation">Long tool text is compressed locally and read by ID without network. Least-recently-used originals are removed at the limit. Conversation previews stay available.</string>
+    <string name="tool_archive_usage">Used: %1$s MiB / %2$d MiB</string>
+    <string name="tool_archive_custom_limit">Custom limit (8–512 MiB)</string>
+    <string name="tool_archive_refresh">Refresh</string>
+    <string name="tool_archive_clear">Clear originals</string>
+    <string name="tool_archive_clear_confirm">Remove archived tool and search originals? Conversation history, previews, and other app data remain. Expired IDs cannot be recovered automatically.</string>
+</resources>

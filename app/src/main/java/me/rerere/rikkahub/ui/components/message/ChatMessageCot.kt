@@ -4,6 +4,7 @@ import androidx.compose.ui.util.fastForEachIndexed
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import me.rerere.ai.ui.ReasoningType
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.utils.JsonInstant
 
@@ -63,7 +64,26 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
             is UIMessagePart.Reasoning -> {
                 // Metadata-only reasoning lets the provider continue a conversation, but has no visible summary.
                 if (part.reasoning.isNotBlank() || part.finishedAt == null) {
-                    currentThinkingSteps.add(ThinkingStep.ReasoningStep(part))
+                    val previous = currentThinkingSteps.lastOrNull() as? ThinkingStep.ReasoningStep
+                    // Merge adjacent public summary sections for presentation only.
+                    // Tool/result and full-reasoning boundaries are never moved.
+                    if (part.reasoningType == ReasoningType.SUMMARY_TEXT &&
+                        previous?.reasoning?.reasoningType == ReasoningType.SUMMARY_TEXT
+                    ) {
+                        val first = previous.reasoning
+                        val firstEnd = first.finishedAt
+                        val nextEnd = part.finishedAt
+                        val combined = first.copy(
+                            reasoning = listOf(first.reasoning, part.reasoning)
+                                .filter(String::isNotBlank).joinToString("\n\n"),
+                            finishedAt = if (firstEnd == null || nextEnd == null) null
+                                else maxOf(firstEnd, nextEnd),
+                            metadata = null,
+                        )
+                        currentThinkingSteps[currentThinkingSteps.lastIndex] = ThinkingStep.ReasoningStep(combined)
+                    } else {
+                        currentThinkingSteps.add(ThinkingStep.ReasoningStep(part))
+                    }
                 }
             }
 

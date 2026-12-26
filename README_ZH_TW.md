@@ -2,12 +2,17 @@
 
 基於 [RikkaHub](https://github.com/rikkahub/rikkahub) 獨立開發的 Android AI 對話用戶端，面向日常陪伴、長篇寫作、角色扮演及自訂模型。並非 RikkaHub 官方版本。
 
-- 首個公開版本為 3.3.1 (204)，請由 [204 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability) 下載已驗證的原版簽名 APK，支援 Android 8.0 以上及 ARM64。部分版本提供同時包含 x86_64 的 Universal 版本。3.3.1 系列為預發佈測試版本。
+- 目前版本為 3.3.1 (205)，請由 [205 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) 下載已驗證的原版簽名 APK，支援 Android 8.0 以上及 ARM64。部分版本提供同時包含 x86_64 的 Universal 版本。204 仍可下載；205 僅 GitHub 直連下載，不提供鏡像，網路無法訪問時可能下載失敗。
 - 可匯入 SillyTavern 角色卡及 Chat Completion 預設，獨立啟用 RP；203 加入受限酒館助手腳本及原生靜態 MVU 支援，非完整網頁插件相容環境。
 - 主動陪伴、連續回覆、雙向即時對話、自訂模型、筆記快取與本地草稿等功能依版本及授權提供。RP 多條訊息預設關閉。
 - 升級前請匯出對話備份，不要先解除安裝。歷史 3.3.1 預發佈包未遷移至本倉庫。
 
-公開更新源：在「設定 → 關於 → 續演應用更新」填入 `a01284614505-web/xuyan-public`，不需要 Token。204 安裝包保持原樣，不重新簽名。
+205 未配置更新源時預設使用公開倉庫；204 或手動配置更新源時，在「設定 → 關於 → 續演應用更新」填入 `a01284614505-web/xuyan-public`，不需要 Token。204 和 205 安裝包保持原樣，不重新簽名。詳見 [205 對應原始碼](third_party/CORRESPONDING-SOURCE-205.md)。
+
+## 205 新增與改善
+
+- 持久化工具資料、附件按需回讀、實測上下文預算與可選嚴格審批、即時插話、公開摘要滾動顯示、玻璃介面與 RP 美化、GitHub 裝置碼登入後選擇倉庫。
+- [205 完整中英版本說明](docs/release-notes/205.md)
 
 ## 204 新增與改善
 

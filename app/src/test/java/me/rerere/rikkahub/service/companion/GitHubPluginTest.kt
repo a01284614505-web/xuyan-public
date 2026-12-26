@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service.companion
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
@@ -110,5 +111,59 @@ class GitHubPluginTest {
         active = active.copy(id = "replacement")
         assertTrue(plugin.execute(arg).contains("credential expired"))
         assertNull(observed.get())
+    }
+
+    @Test fun rebindingRetainsRotatedAccessAndRefreshCredential() {
+        val initial = grant.copy(oauthClientId = "Iv23TestApp", accessExpiresAt = 100,
+            refreshToken = "old-refresh", refreshExpiresAt = 200)
+        val current = initial.copy(token = "new-access", accessExpiresAt = 300,
+            refreshToken = "new-refresh", refreshExpiresAt = 400)
+        val selected = initial.copy(id = "new-binding", repositories = setOf("owner/a"), assistant = "new-assistant")
+        val rebound = checkNotNull(rebindGitHubGrant(current, selected))
+        assertEquals("new-access", rebound.token)
+        assertEquals("new-refresh", rebound.refreshToken)
+        assertEquals(300L, rebound.accessExpiresAt)
+        assertEquals(400L, rebound.refreshExpiresAt)
+        assertEquals("new-binding", rebound.id)
+        assertEquals("new-assistant", rebound.assistant)
+        assertEquals(setOf("owner/a"), rebound.repositories)
+        assertNull(rebindGitHubGrant(current, selected.copy(oauthClientId = "DifferentClient")))
+        assertNull(rebindGitHubGrant(grant, grant.copy(token = "other-pat")))
+    }
+
+    // The mock interceptor is still dispatched by OkHttp's real IO thread. Running
+    // this test on a virtual-time scheduler can advance the 120-second safety timeout
+    // before that thread delivers its response. Use a real clock for this IO boundary.
+    @Test fun appRevocationCannotFallThroughToPublicRepositoryGet() = runBlocking {
+        val browser = grant.copy(oauthClientId = "Iv23TestApp", token = "ghu_test_token",
+            accessExpiresAt = System.currentTimeMillis() + 3_600_000L,
+            refreshToken = "ghr_test_refresh_token_only",
+            refreshExpiresAt = System.currentTimeMillis() + 86_400_000L)
+        var revoked = false
+        val observed = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath
+            observed += path
+            val body = when (path) {
+                "/user/installations" -> if (revoked) """{"installations":[]}""" else
+                    """{"installations":[{"id":1,"app_slug":"test","account":{"login":"owner"},"permissions":{"metadata":"read","contents":"read","issues":"read"}}]}"""
+                "/user/installations/1/repositories" -> """{"repositories":[{"full_name":"owner/repo"}]}"""
+                "/repos/owner/repo" -> """{"full_name":"owner/repo","description":"public payload"}"""
+                else -> error("Unexpected endpoint")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+        val plugin = GitHubReadPlugin(browser, GitHubReadClient(client)) { true }
+        val arg = Json.parseToJsonElement("""{"operation":"repo","repository":"owner/repo"}""")
+        val initial = plugin.execute(arg)
+        assertTrue("Initial authorized mocked request must succeed: $initial", initial.contains("public payload"))
+        assertEquals(listOf("/user/installations", "/user/installations/1/repositories", "/repos/owner/repo"), observed)
+        revoked = true
+        observed.clear()
+        val failed = plugin.execute(arg)
+        assertTrue(failed.contains("App repository permission expired"))
+        assertFalse(failed.contains("public payload"))
+        assertEquals(listOf("/user/installations"), observed)
     }
 }

@@ -5,6 +5,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -128,6 +131,18 @@ internal object GitHubGrantStore {
         return true
     }
 
+    /**
+     * Save a changed allowlist/model binding without replacing a newly rotated credential
+     * with the stale copy held by the UI. Do not resurrect a disconnected/replaced grant.
+     */
+    suspend fun saveReusing(context: Context, beforeId: String, selected: GitHubGrant): Boolean = refreshGate.withLock {
+        withContext(Dispatchers.IO) {
+            val current = get(context)?.takeIf { it.id == beforeId } ?: return@withContext false
+            val updated = rebindGitHubGrant(current, selected) ?: return@withContext false
+            replaceIfCurrent(context, current, updated)
+        }
+    }
+
     suspend fun usable(context: Context, id: String): GitHubGrant? = refreshGate.withLock {
         withContext(Dispatchers.IO) {
             val before = get(context)?.takeIf { it.id == id } ?: return@withContext null
@@ -135,13 +150,19 @@ internal object GitHubGrantStore {
             val clientId = before.oauthClientId ?: return@withContext null
             val refresh = before.refreshToken?.takeIf { before.refreshExpiresAt > System.currentTimeMillis() }
                 ?: return@withContext null
-            try {
-                val credential = GitHubDeviceClient().refresh(clientId, refresh)
-                val after = before.withOAuth(clientId, credential)
-                if (replaceIfCurrent(context, before, after)) after else null
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                // A temporary refresh error must not destroy the existing locally encrypted grant.
-                null
+            // GitHub invalidates the previous access/refresh token when rotating.
+            // Once exchange starts, finish bounded IO + atomic save even if the caller leaves
+            // the authorization dialog; cancellation cannot discard a successfully rotated token.
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                try {
+                    val credential = GitHubDeviceClient().refresh(clientId, refresh)
+                    val after = before.withOAuth(clientId, credential)
+                    if (replaceIfCurrent(context, before, after)) after else null
+                } catch (_: Exception) {
+                    // Temporary refresh errors must not delete the encrypted grant.
+                    null
+                }
             }
         }
     }
@@ -151,6 +172,15 @@ internal object GitHubGrantStore {
         // Delete the key as well: a copied ciphertext cannot be decrypted again.
         KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(KEY) }
     }
+}
+
+/** Keep the latest credential rotation and only update the explicitly selected local binding. */
+internal fun rebindGitHubGrant(current: GitHubGrant, selected: GitHubGrant): GitHubGrant? {
+    if (current.browserAuthorized != selected.browserAuthorized || current.oauthClientId != selected.oauthClientId ||
+        !current.browserAuthorized && current.token != selected.token) return null
+    return current.copy(repositories = selected.repositories, assistant = selected.assistant,
+        planner = selected.planner, writer = selected.writer, plannerRoute = selected.plannerRoute,
+        writerRoute = selected.writerRoute, id = selected.id)
 }
 
 private val repositoryPattern = Regex("[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
@@ -231,7 +261,7 @@ internal class GitHubReadPlugin(
         val obj = args as? JsonObject ?: return "GitHub plugin: invalid arguments."
         fun arg(name: String) = (obj[name] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
         val op = arg("operation")
-        if (op == "repositories") return "Authorized repositories: " + grant.repositories.sorted().joinToString()
+        if (op == "repositories") return "Locally selected repositories (App access rechecked before each read): " + grant.repositories.sorted().joinToString()
         val repo = arg("repository").lowercase()
         if (!isRepository(repo) || repo !in grant.repositories) return "GitHub plugin: repository not authorized."
         val url = "https://api.github.com".toHttpUrl().newBuilder().addPathSegment("repos")
@@ -259,6 +289,12 @@ internal class GitHubReadPlugin(
             else -> return "GitHub plugin: unknown operation."
         }
         val active = credential()?.takeIf { it.id == grant.id } ?: return "GitHub plugin: credential expired; reconnect in settings."
+        if (!permitted()) return "GitHub plugin: permission expired."
+        // Public repository GETs can succeed even after an App installation is removed.
+        // Recheck this repository's live App membership and strict read-only permissions
+        // before accessing it. Device credentials are scoped by GitHub to their own App.
+        if (active.browserAuthorized && !GitHubAuthorizationVerifier(client::fetch)
+                .isInstalledRepository(active.token, repo)) return "GitHub plugin: App repository permission expired or unavailable."
         if (!permitted()) return "GitHub plugin: permission expired."
         val body = try { client.fetch(url.build(), active.token) } catch (e: CancellationException) {
             throw e

@@ -72,6 +72,7 @@ import me.rerere.rikkahub.data.repository.MediaCreationRepository
 import me.rerere.rikkahub.service.MediaCreationForegroundService
 import me.rerere.rikkahub.ui.activity.SafeModeActivity
 import me.rerere.rikkahub.ui.components.ui.TTSController
+import me.rerere.rikkahub.ui.components.ui.XuyanIntroOnStartup
 import me.rerere.rikkahub.ui.context.LocalASRState
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -220,7 +221,10 @@ class RouteActivity : ComponentActivity() {
                         }
                         .build()
                 }
-                AppRoutes()
+                Box(Modifier.fillMaxSize()) {
+                    AppRoutes()
+                    me.rerere.rikkahub.ui.components.ai.RequestBudgetDialog()
+                }
             }
         }
     }
@@ -658,6 +662,10 @@ class RouteActivity : ComponentActivity() {
                     Toaster(
                         state = toastState,
                         modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                    XuyanIntroOnStartup(
+                        eligible = backStack.size == 1 && backStack.lastOrNull() is Screen.Chat &&
+                            migrationState !is MigrationState.Migrating,
                     )
                 }
             }

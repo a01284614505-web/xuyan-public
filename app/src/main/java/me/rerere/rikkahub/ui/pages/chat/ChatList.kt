@@ -397,7 +397,7 @@ private fun ChatListNormal(
                 // 顶部留白放进 contentPadding，让消息可以滚动到透明标题栏下面
                 contentPadding = PaddingValues(horizontal = horizontalPadding) + PaddingValues(
                     top = innerPadding.calculateTopPadding() + 12.dp,
-                    bottom = 24.dp + innerPadding.calculateBottomPadding(),
+                    bottom = (if (reading.glass) 12.dp else 24.dp) + innerPadding.calculateBottomPadding(),
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (reading.active) 18.dp else 12.dp),
@@ -436,7 +436,11 @@ private fun ChatListNormal(
                     val original = node.currentMessage
                     val generatingNode = loading && !compressing && !waitingForInput && index == activeReplyIndex
                     val finished = !generatingNode
-                    val depth = lastMessageIndex - index
+                    val depth = conversation.messageNodes.subList(index + 1, conversation.messageNodes.size).count { following ->
+                        val item = following.currentMessage
+                        !item.isContextCheckpoint && (!item.isSynthetic || item.isRpOpening) &&
+                            item.role in listOf(me.rerere.ai.core.MessageRole.USER, me.rerere.ai.core.MessageRole.ASSISTANT)
+                    }
                     val rendered by androidx.compose.runtime.key(original.id, original.parts, finished, story?.extensions, depth) {
                         produceState<RpRendered?>(null) {
                             if (story != null && story.enabled && finished && !original.isContextCheckpoint &&
@@ -466,6 +470,13 @@ private fun ChatListNormal(
                                     StAction.Trigger -> false
                                 } }
                             } else null) else null,
+                            LocalStaticRpBeauty provides (rp && finished &&
+                                story?.extensions?.let { ext ->
+                                    (ext.rulesEnabled && ext.visualRulesEnabled && ext.rules.any { it.enabled && it.staticHtml }) ||
+                                        (ext.directMarkup && original.role == me.rerere.ai.core.MessageRole.ASSISTANT)
+                                } == true),
+                            LocalDirectRpMarkup provides (rp && finished && story?.extensions?.directMarkup == true &&
+                                original.role == me.rerere.ai.core.MessageRole.ASSISTANT),
                             LocalReadingTheme provides reading,
                             LocalStoryPreview provides if (rp && !loading && !compressing) {
                                 { candidate: MessageNode -> preview = candidate }
@@ -526,6 +537,10 @@ private fun ChatListNormal(
                     }
                     rendered?.let { output ->
                         output.status.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        output.warnings.take(3).forEach {
+                            Text(it, style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         output.choices?.let { options ->
                             var clicked by remember(original.id, original.parts) { mutableStateOf(false) }
                             val actionable = !loading && !compressing && !selectionState.selecting && index == lastMessageIndex && !clicked
@@ -715,9 +730,10 @@ private data class RpRendered(
     val parts: List<UIMessagePart>,
     val status: List<String>,
     val choices: RpExtensionEngine.Choices?,
+    val warnings: List<String>,
 )
 
-private fun renderStory(
+private suspend fun renderStory(
     config: me.rerere.rikkahub.data.rp.RpConfig,
     message: me.rerere.ai.ui.UIMessage,
     depth: Int,
@@ -725,15 +741,22 @@ private fun renderStory(
     if (message.role !in listOf(me.rerere.ai.core.MessageRole.USER, me.rerere.ai.core.MessageRole.ASSISTANT)) return null
     val user = message.role == me.rerere.ai.core.MessageRole.USER
     val status = mutableListOf<String>()
+    val warnings = linkedSetOf<String>()
     var choices: RpExtensionEngine.Choices? = null
     val parts = message.parts.map { part ->
         if (part !is UIMessagePart.Text) part else {
-            val view = RpExtensionEngine.view(config, part.text, user, depth = depth)
+            val view = RpExtensionEngine.viewCompatible(config, part.text, user, depth = depth)
             view.status?.let { status.add(it) }
+            warnings.addAll(view.warnings)
             val result = if (user || choices != null) null else RpExtensionEngine.choices(config, view.text)
             if (result != null) choices = result
-            part.copy(text = result?.text ?: view.text)
+            val text = result?.text ?: view.text
+            val displayed = if (!user && config.extensions.directMarkup) {
+                try { me.rerere.rikkahub.data.rp.RpStaticBeauty.directMarkdown(text) }
+                catch (_: RuntimeException) { warnings += "直接 HTML/SVG 排版超限，保留原文"; text }
+            } else text
+            part.copy(text = displayed)
         }
     }
-    return RpRendered(parts, status, choices)
+    return RpRendered(parts, status, choices, warnings.toList())
 }

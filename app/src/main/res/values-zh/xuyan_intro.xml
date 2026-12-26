@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xuyan_intro_title">欢迎使用续演</string>
+    <string name="xuyan_intro_attribution">续演是基于 RikkaHub 独立开发的项目，并非 RikkaHub 官方版本。在原生安卓客户端基础上，续演增加了以下功能：</string>
+    <string name="xuyan_intro_chat_title">能够延续的聊天</string>
+    <string name="xuyan_intro_chat_body">自选模型和助手，支持本地草稿及对话分支，并可选择开启连续回复与双向实时文字交流。</string>
+    <string name="xuyan_intro_rp_title">角色扮演与创作</string>
+    <string name="xuyan_intro_rp_body">导入角色卡及兼容的酒馆预设，选择开场并配置独立剧情体验。脚本与排版美化仅支持兼容的格式。</string>
+    <string name="xuyan_intro_companion_title">专属陪伴助手</string>
+    <string name="xuyan_intro_companion_body">按需开启独立陪伴助手，自选模型、记忆权限和免打扰设置。主动联系功能可选。</string>
+    <string name="xuyan_intro_update_title">独立应用更新</string>
+    <string name="xuyan_intro_update_body">续演公开更新源为 a01284614505-web/xuyan-public，无需 GitHub Token，APK 仍需校验。可在「设置 → 关于」改变更新选项。</string>
+    <string name="xuyan_intro_reopen_hint">随时可以在「设置 → 关于」重新查看这份介绍。</string>
+    <string name="xuyan_intro_done">知道了</string>
+    <string name="xuyan_intro_skip">跳过</string>
+</resources>

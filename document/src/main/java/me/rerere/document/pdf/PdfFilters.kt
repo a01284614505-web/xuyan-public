@@ -7,7 +7,39 @@ import java.util.zip.Inflater
 /**
  * 流解码。只实现文字提取需要的通用过滤器；图片专用过滤器（DCT/JPX/JBIG2/CCITT）返回 null。
  */
+internal class PdfDecodeBudgetExceeded : IllegalStateException("PDF exceeds the bounded local extraction budget")
+
 internal object PdfFilters {
+    // Optional per-extraction budget; normal callers retain the existing decoder behavior.
+    private val boundedRemaining = ThreadLocal<Long?>()
+    fun <T> withDecodedBudget(bytes: Long, block: () -> T): T {
+        val previous = boundedRemaining.get()
+        boundedRemaining.set(bytes)
+        return try {
+            block().also { ensureBudget() }
+        } finally {
+            if (previous == null) boundedRemaining.remove() else boundedRemaining.set(previous)
+        }
+    }
+    fun ensureBudget() {
+        if ((boundedRemaining.get() ?: 0L) < 0) throw PdfDecodeBudgetExceeded()
+    }
+    fun charge(size: Int) {
+        val remaining = boundedRemaining.get() ?: return
+        if (size < 0 || remaining < size) {
+            boundedRemaining.set(-1L)
+            throw PdfDecodeBudgetExceeded()
+        }
+        boundedRemaining.set(remaining - size)
+    }
+    private fun boundedOutput(initialSize: Int): ByteArrayOutputStream {
+        if (boundedRemaining.get() == null) return ByteArrayOutputStream(initialSize)
+        return object : ByteArrayOutputStream(initialSize.coerceIn(0, 64 * 1024)) {
+            override fun write(b: Int) { charge(1); super.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { charge(len); super.write(b, off, len) }
+        }
+    }
+
     // 防止解压炸弹
     private const val MAX_DECODED_SIZE = 256 * 1024 * 1024
 
@@ -39,7 +71,7 @@ internal object PdfFilters {
 
     private fun inflate(data: ByteArray, nowrap: Boolean): ByteArray {
         val inflater = Inflater(nowrap)
-        val out = ByteArrayOutputStream(maxOf(64, data.size * 3))
+        val out = boundedOutput(maxOf(64, data.size * 3))
         try {
             inflater.setInput(data)
             val buf = ByteArray(16 * 1024)
@@ -69,11 +101,16 @@ internal object PdfFilters {
         val colors = params.int("Colors") ?: 1
         val bpc = params.int("BitsPerComponent") ?: 8
         val columns = params.int("Columns") ?: 1
+        if (boundedRemaining.get() != null && (colors !in 1..1000 || bpc !in 1..64 || columns !in 1..1_000_000 ||
+                columns.toLong() * colors * bpc > 8L * 1024 * 1024)) {
+            charge(Int.MAX_VALUE)
+        }
         val bpp = maxOf(1, (colors * bpc + 7) / 8)
         val rowLength = (columns * colors * bpc + 7) / 8
         if (rowLength <= 0) return data
         if (predictor == 2) {
             if (bpc != 8) return data
+            charge(data.size)
             val out = data.copyOf()
             var row = 0
             while (row + rowLength <= out.size) {
@@ -85,7 +122,7 @@ internal object PdfFilters {
             return out
         }
         // PNG 预测器：每行前有一个类型字节
-        val out = ByteArrayOutputStream(data.size)
+        val out = boundedOutput(data.size)
         var prev = ByteArray(rowLength)
         var pos = 0
         while (pos < data.size) {
@@ -129,7 +166,7 @@ internal object PdfFilters {
     }
 
     private fun lzw(data: ByteArray, earlyChange: Int): ByteArray {
-        val out = ByteArrayOutputStream(data.size * 3)
+        val out = boundedOutput(data.size * 3)
         val table = ArrayList<ByteArray>(4096)
         fun reset() {
             table.clear()
@@ -180,7 +217,7 @@ internal object PdfFilters {
     }
 
     private fun ascii85(data: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(data.size)
+        val out = boundedOutput(data.size)
         val group = IntArray(5)
         var n = 0
         var i = 0
@@ -215,7 +252,7 @@ internal object PdfFilters {
     }
 
     private fun asciiHex(data: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(data.size / 2)
+        val out = boundedOutput(data.size / 2)
         var high = -1
         for (b in data) {
             val c = b.toInt() and 0xFF
@@ -234,7 +271,7 @@ internal object PdfFilters {
     }
 
     private fun runLength(data: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(data.size * 2)
+        val out = boundedOutput(data.size * 2)
         var i = 0
         while (i < data.size) {
             val len = data[i].toInt() and 0xFF

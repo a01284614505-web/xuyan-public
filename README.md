@@ -14,20 +14,30 @@
 
 ## 下载与安装
 
-**首个公开版本：3.3.1 (204)**。前往 [204 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability) 下载经过验签的原版 APK 与校验文件；历史版本仅保留更新说明。
+**当前版本：3.3.1 (205)**。前往 [205 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) 下载经过验签的 APK 与校验文件。204 仍可下载。**205 仅 GitHub 直链，不提供镜像；网络无法访问 GitHub 或附件域名时，下载可能失败。**
 
 - **ARM64**（`arm64-v8a`）：大多数近期安卓手机优先选此包。
-- **Universal**：若该版本提供此包，则同时包含 ARM64 和 x86_64；不是 32 位 ARM 安装包。
+- **Universal**：同时包含 ARM64 和 x86_64；不是 32 位 ARM 安装包。
 - Android 8.0（API 26）或以上。RP Play 应用名「续演」，应用 ID `app.xuyan.rpplay1`。
-- 3.3.1 (204) 与 RP Play 199–203 使用同一包名及签名；已在构建与交付中分别验签。升级前请先在设置中导出本地备份，直接覆盖安装，不要先卸载旧版。与其他包名的旧「续言」或 RikkaHub 不能自动覆盖迁移。
+- 3.3.1 (205) 与 RP Play 199–204 使用同一包名及签名；已在构建与交付中分别验签。升级前请先在设置中导出本地备份，直接覆盖安装，不要先卸载旧版。与其他包名的旧「续言」或 RikkaHub 不能自动覆盖迁移。
 - 对照 Release 附件里的 `SHA256SUMS.txt` 校验下载文件。遇到解析错误先核对完整文件、Android 版本和 ABI，勿关闭系统安全保护。
 
 | 版本 | 本次重点 | 下载 / 说明 |
 | --- | --- | --- |
+| 3.3.1 (205) · 2026-12-26 | 持久工具资料库、附件按需回读、预算策略、实时插话、滚动思考摘要、RP 美化、玻璃布局、GitHub 设备授权 | [版本说明](docs/release-notes/205.md) · [APK 下载](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) |
 | 3.3.1 (204) · 2026-12-25 | 搜索体积保护、单次发送确认、实时输出、公开思考摘要、专属陪伴、实验性持续推理／GPT-Live | [版本说明](docs/release-notes/204.md) · [APK 下载](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability) |
 | 3.3.1 (203) · 2026-12-24 | 双向实时对话、助手级连续回复、笔记本缓存、酒馆助手与原生 MVU 兼容子集、玻璃主题与 RP 界面调优 | [版本说明](docs/release-notes/203.md)（历史版本；未迁移安装包） |
 | 3.3.1 (202) · 2026-12-23 | Operit 聊天导入补丁 | [版本说明](docs/release-notes/202.md)（历史版本；未迁移安装包） |
 | 3.3.1 (201) · 2026-12-23 | 主动陪伴、草稿恢复、历史清理、GitHub 插件与创造模式 | [版本说明](docs/release-notes/201.md)（历史版本；未迁移安装包） |
+
+## 205：让复杂对话更自然地延续
+
+- 工具资料和附件按需回读，长工具结果持久保存、按需分页阅读，容量与清理可调。
+- 准确区分已实测用量与待发请求，普通提醒和严格审批分别设置。
+- 实时插话、公开思考摘要滚动预览、RP 美化和自适应玻璃主题。
+- GitHub 设备码登录后选择授权仓库；公开更新无需登录。
+
+[205 完整中英更新说明](docs/release-notes/205.md)
 
 ## 204：聊得更自然，把请求控制权还给用户
 
@@ -61,7 +71,7 @@
 
 - **GitHub 插件：** 为主动陪伴明确授权助手、模型和仓库，只读查询仓库、分支、提交、Issue 与文本文件。手动细粒度 Token；203 添加浏览器 Device Flow 入口，204 源码增加项目 App 安装／验证流程。实际读取权限以用户授权为准。
 - **创造模式：** 默认关闭，可允许选定 Agent 在其本地专属工作区内维护 Skill 和受限 JavaScript 插件，不获得任意文件系统、原生执行或外部仓库写入权限。
-- **更新：** 续演更新功能不使用 RikkaHub 上游版本。203 支持手动选择可信公开 GitHub Releases（无需 Token）或授权历史私有仓库。204 保留既有安装包的默认配置，首次使用请手动填写公开仓库 `a01284614505-web/xuyan-public`，无需 Token。公开源在「设置 → 关于 → 续演应用更新」显式配置后，应用进程运行时可定期检查并推荐新版本；APK 仍需通过摘要、包名和同签名校验。远程推送、镜像和后台唤醒尚未接入。
+- **更新：** 续演更新功能不使用 RikkaHub 上游版本。203 支持手动选择可信公开 GitHub Releases（无需 Token）或授权历史私有仓库。205 对未配置的续演更新默认使用公开仓库；204 或自行配置更新源时请填写 `a01284614505-web/xuyan-public`，无需 Token。公开源在「设置 → 关于 → 续演应用更新」显式配置后，应用进程运行时可定期检查并推荐新版本；APK 仍需通过摘要、包名和同签名校验。远程推送、镜像和后台唤醒尚未接入。
 
 ## 与 RikkaHub 原版相比
 
@@ -115,12 +125,12 @@
 ./gradlew -PxuyanAppId=app.xuyan.rpplay1 :app:testGithubDebugUnitTest
 ```
 
-发布版本需完整 14 模块 JVM 回归、数据库迁移检查、Android 仪器测试编译及 APK 签名/兼容校验，见 `.github/workflows/`。没有原签名私钥的自行构建不能覆盖已安装的正式签名包；推荐单独测试设备或独立包名构建。不要提交密钥、令牌、聊天数据和本地配置。JVM 测试或 APK 验签成功不等于真机新安装／升级和真实模型服务已验证。
+发布版本需完整 14 模块 JVM 回归、数据库迁移检查、Android 仪器测试编译及 APK 签名/兼容校验，见 [归档构建工作流](docs/ci-workflows/xuyan-205-stability-release.yml)。没有原签名私钥的自行构建不能覆盖已安装的正式签名包；推荐单独测试设备或独立包名构建。不要提交密钥、令牌、聊天数据和本地配置。JVM 测试或 APK 验签成功不等于真机新安装／升级和真实模型服务已验证。
 
 ## 致谢与许可
 
 本项目基于 [RikkaHub（rikkahub/rikkahub）](https://github.com/rikkahub/rikkahub)，保留 [GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)。原始上游资源与贡献归其各自作者；具体组件来源、第三方许可及声明以仓库相关文件为准。角色卡、酒馆助手及 MVU 兼容接口参考见上方文档，不捆绑第三方公开插件样例代码。
 
-本项目的修改、对应源码和第三方归属补充说明见 [NOTICE](NOTICE.md)。历史与 204 对应源码审核说明详见 [源码迁移说明](docs/public-source-provenance.md)。204 原样分发与对应源码、第三方许可证详见 [对应源码](third_party/CORRESPONDING-SOURCE-204.md)。软件按许可证中的无担保条款提供。
+本项目的修改、对应源码和第三方归属补充说明见 [NOTICE](NOTICE.md)。历史与 204 对应源码审核说明详见 [源码迁移说明](docs/public-source-provenance.md)。204 和 205 原样分发、对应源码与第三方许可证详见 [204 对应源码](third_party/CORRESPONDING-SOURCE-204.md) 和 [205 对应源码](third_party/CORRESPONDING-SOURCE-205.md)。软件按许可证中的无担保条款提供。
 
 续演的问题请在本仓库提交，不要将本分支特有问题报告给上游 RikkaHub。反馈请注明版本号、设备和系统、复现步骤及已脱敏日志，**不要上传聊天记录、API Key、Token、完整备份或其他个人资料**。安全问题请先阅读 [SECURITY.md](SECURITY.md)，数据处理说明见 [PRIVACY.md](PRIVACY.md)。

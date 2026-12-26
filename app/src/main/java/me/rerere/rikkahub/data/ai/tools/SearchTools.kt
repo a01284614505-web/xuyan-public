@@ -13,6 +13,10 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.provider.SearchResultCache
+import me.rerere.ai.provider.ToolResultArchive
+import me.rerere.ai.provider.prepareArchivedLookup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.SearchResultPaging
 import me.rerere.ai.provider.projectLookup
 import me.rerere.ai.provider.prepareSearchToolOutput
@@ -31,6 +35,7 @@ fun createSearchTools(
     settings: Settings,
     cache: SearchResultCache? = null,
     history: suspend () -> List<UIMessage> = { emptyList() },
+    archive: ToolResultArchive? = null,
 ): Set<Tool> {
     val limit = settings.networkSetting.searchContextResultCount.coerceIn(1, 10)
     val initialChars = settings.networkSetting.initialSearchCharacters.coerceIn(100, 10000)
@@ -100,9 +105,12 @@ fun createSearchTools(
                                 })
                             JsonObject(map)
                         }
-                    // Store a bounded local source copy, and send only indexed excerpts from this tool.
-                    val preview = prepareSearchToolOutput(results, cache, limit, initialChars,
-                        it.jsonObject["query"]?.jsonPrimitive?.content.orEmpty())
+                    // Archive the original returned source locally, and send only indexed excerpts.
+                    val query = it.jsonObject["query"]?.jsonPrimitive?.content.orEmpty()
+                    val preview = withContext(Dispatchers.IO) {
+                        if (archive != null) prepareArchivedLookup(results, archive, "search_web", limit, initialChars, query)
+                        else prepareSearchToolOutput(results, cache, limit, initialChars, query)
+                    }
                     listOf(UIMessagePart.Text(preview))
                 }
             )
@@ -110,7 +118,7 @@ fun createSearchTools(
 
         add(Tool(
             name = "read_search_result",
-            description = "Read one previously retrieved search result by its exact id. This uses only local data, never a new search. offset and nextOffset are Unicode character offsets. Pages contain up to 3000 characters and may be shorter due to byte limits. If hasMore is true, call with nextOffset; if the bounded cache is unavailable, use the original URL with scrape_web if supported.",
+            description = "Read one previously retrieved search result by its exact id. This uses only local data, never a new search. offset and nextOffset are Unicode character offsets. Pages contain up to 3000 characters and may be shorter due to byte limits. If hasMore is true, call with nextOffset; if the source is unavailable, report its unavailability; do not fetch it automatically.",
             parameters = {
                 InputSchema.Obj(properties = buildJsonObject {
                     put("id", buildJsonObject { put("type", "string"); put("description", "Exact id from search_web") })
@@ -118,11 +126,15 @@ fun createSearchTools(
                     put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 3000) })
                 }, required = listOf("id"))
             },
-            execute = { args ->
+            execute = read@{ args ->
                 val input = args.jsonObject
                 val id = input["id"]?.jsonPrimitive?.content.orEmpty()
                 val offset = input["offset"]?.jsonPrimitive?.intOrNull ?: 0
                 val pageSize = (input["limit"]?.jsonPrimitive?.intOrNull ?: initialChars).coerceIn(1, 3000)
+                if (archive != null && ToolResultArchive.isReference(id)) {
+                    val localPage = withContext(Dispatchers.IO) { archive.read(id, offset, pageSize) }
+                    return@read listOf(UIMessagePart.Text(ToolResultArchive.pageJson(id, localPage).toString()))
+                }
                 val item = cache?.get(id) ?: history().asReversed().asSequence()
                     .flatMap { it.getTools().asReversed().asSequence() }
                     .filter { it.toolName == "search_web" && it.isExecuted }
@@ -134,10 +146,10 @@ fun createSearchTools(
                     buildJsonObject {
                         put("id", id.take(128)); put("sourceTruncated", true); put("hasMore", false)
                         item["url"]?.let { put("url", it) }
-                        put("error", "Only a saved excerpt remains; original cached source has expired. Use its URL with scrape_web if supported.")
+                        put("error", "Only a saved excerpt remains; original cached source has expired. Use the excerpt and report the missing original; do not fetch it automatically.")
                     }
                 } else if (item != null) SearchResultPaging.page(item, offset, pageSize)
-                    else buildJsonObject { put("id", id.take(128)); put("error", "Result unavailable in this conversation's bounded local cache. Use its original URL with scrape_web if supported; do not invent missing text.") }
+                    else buildJsonObject { put("id", id.take(128)); put("error", "Result unavailable in this conversation's bounded local cache. Do not invent missing text or fetch it automatically.") }
                 listOf(UIMessagePart.Text(page.toString()))
             },
         ))
@@ -174,7 +186,11 @@ fun createSearchTools(
                             serviceOptions = options,
                         ).getOrThrow().copy(retrievedAt = Clock.System.now().toString())
                         val payload = JsonInstantPretty.encodeToJsonElement(result).jsonObject
-                        listOf(UIMessagePart.Text(projectLookup(payload.toString(), "scrape_web", limit, 12 * 1024, initialChars)))
+                        val preview = withContext(Dispatchers.IO) {
+                            if (archive != null) prepareArchivedLookup(payload, archive, "scrape_web", limit, initialChars)
+                            else projectLookup(payload.toString(), "scrape_web", limit, 12 * 1024, initialChars)
+                        }
+                        listOf(UIMessagePart.Text(preview))
                     }
                 ))
         }

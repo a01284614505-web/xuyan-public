@@ -13,3 +13,11 @@
 ## English
 
 This repository is an independent public distribution of Xuyan RP Play 204, derived from RikkaHub, and does not contain private development history. The unchanged APKs were built from the exact original runtime source at the build baseline above. Runtime source, assets, version and build inputs are unchanged; the public snapshot adds documentation and third-party notices, excludes generated caches and unrelated internal documents, and replaces recorded protocol test data with synthetic fixtures. Signing workflows are archived as build references and not enabled automatically. APK identities, signing certificate, hashes, component licenses and corresponding-source locations are recorded in the linked files. Use the public Release and explicitly choose the public update source in app settings. No real-device or paid-provider validation is claimed.
+
+## 205 公开发行追加 / 205 public distribution
+
+205 对应的实际构建基线为 `751bc3fe153a032e79b0c98e1adb710b8208ddd4`（2026-12-26），发行标签为 `rp-play-v3.3.1-205-stability`。在已有的干净 204 公开快照上逐路径同步对应源码，不合并、不复制私人开发历史。所有 69 个变更的非 README 文件的 204 公开基线与原构建基线具有相同 Git blob SHA；48 个新增文件的公开目标此前均不存在。运行源码、资源和版本配置按最终构建内容原样同步，新增发行 CI YAML 仅归档于 [docs/ci-workflows](ci-workflows/xuyan-205-stability-release.yml)，不触发私有签名与发布任务。原 204 的许可证、第三方源码来源和合成测试记录继续保留。
+
+最终 OpenAI 解码器与离线重放测试一致；公开合成协议夹具 12/12 回放通过，无需替换。未将实际服务记录及个人预设、账户资料、签名私钥、私库访问凭据纳入公开仓库。14 模块 JVM 共 1546 项（1544 通过、0 失败及错误、2 既有缺样本跳过），SQLite/schema 检查、Android instrumentation 源码编译与 APK 验签均通过。完整 JVM 及构建校验结果见 [205 对应源码](../third_party/CORRESPONDING-SOURCE-205.md)。205 私库与公开发行使用相同原签名 APK；校验值以 [205 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) 为准。旧版使用者可在设置中手动选择公开源，205 的新安装采用更新源默认设置；已明确选择的来源及开关保留。
+
+205 extends the clean public 204 snapshot without importing private history. Its exact build baseline is given above; corresponding runtime inputs match the build source, while public-specific README, notices, synthetic fixtures and the archived CI remain separate. The existing 12 synthetic replay cases pass the final decoder version without changes. See the 205 corresponding-source notice and public Release for exact hashes and validation boundaries. No real-device or paid-provider validation is claimed.

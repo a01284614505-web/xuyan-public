@@ -44,7 +44,7 @@ enum class ReadingTheme {
     val active get() = this != STANDARD
     val glass get() = this == GLASS
 
-    fun assistantBubble(setting: DisplaySetting): Boolean = setting.showAssistantBubble ?: glass
+    fun assistantBubble(setting: DisplaySetting): Boolean = setting.showAssistantBubble ?: false
 
     /** Resolve the actual rendering configuration without altering the saved preference. */
     fun inputEffect(setting: DisplaySetting, sdkInt: Int = Build.VERSION.SDK_INT): DisplaySetting {
@@ -107,43 +107,17 @@ internal val GlassThemePreset by lazy {
             surfaceContainerHighest = Color(0xFFDBE2EC),
         ),
         standardDark = book.standardDark.copy(
-            primary = Color(0xFFB2CBE8),
-            onPrimary = Color(0xFF23394F),
-            primaryContainer = Color(0xFF354C66),
-            onPrimaryContainer = Color(0xFFDEEBFA),
-            secondary = Color(0xFFB9C5D4),
-            onSecondary = Color(0xFF293441),
-            secondaryContainer = Color(0xFF3C4858),
-            onSecondaryContainer = Color(0xFFE0E8F4),
-            tertiary = Color(0xFFCBBFDF),
-            onTertiary = Color(0xFF3B304D),
-            tertiaryContainer = Color(0xFF514560),
-            onTertiaryContainer = Color(0xFFEFE6FC),
-            background = Color(0xFF191F29),
-            surface = Color(0xFF1D2531),
-            onBackground = Color(0xFFE6EBF2),
-            onSurface = Color(0xFFE5EAF2),
-            surfaceVariant = Color(0xFF364252),
-            onSurfaceVariant = Color(0xFFBBC6D5),
-            outline = Color(0xFF8795A8),
-            outlineVariant = Color(0xFF414D60),
-            inverseSurface = Color(0xFFE5EAF2),
-            inverseOnSurface = Color(0xFF27313F),
-            inversePrimary = Color(0xFF526A87),
-            surfaceDim = Color(0xFF171D27),
-            surfaceBright = Color(0xFF3B4758),
-            surfaceContainerLowest = Color(0xFF151B24),
-            surfaceContainerLow = Color(0xFF212A36),
-            surfaceContainer = Color(0xFF293341),
-            surfaceContainerHigh = Color(0xFF2F3B4B),
-            surfaceContainerHighest = Color(0xFF384657),
+            background = Color(0xFF0C0C0E),
+            surface = Color(0xFF1C1C1E),
+            surfaceDim = Color(0xFF0C0C0E),
+            surfaceContainerLowest = Color(0xFF101012),
         ),
     )
 }
 
 @Composable
 internal fun readingTitleStyle(base: TextStyle): TextStyle =
-    if (LocalReadingTheme.current.active) base.copy(fontFamily = FontFamily.Serif) else base
+    if (LocalReadingTheme.current == ReadingTheme.BOOK) base.copy(fontFamily = FontFamily.Serif) else base
 
 internal val ReadingComposerShape = RoundedCornerShape(23.dp)
 @Composable
@@ -162,9 +136,9 @@ internal fun Modifier.readingBackdrop(): Modifier {
     val base = MaterialTheme.colorScheme.background
     if (dark && base == Color.Black) return this
     // The reading field stays nearly neutral; diffuse light is concentrated at the edges.
-    val moon = if (dark) Color(0xFF2A3445) else Color(0xFFFFFDFE)
-    val mist = if (dark) Color(0xFF293F55) else Color(0xFFDCE9F4)
-    val lavender = if (dark) Color(0xFF3C354D) else Color(0xFFE8E2F1)
+    val moon = if (dark) Color(0xFF252529) else Color(0xFFFFFDFE)
+    val mist = if (dark) Color(0xFF202128) else Color(0xFFDCE9F4)
+    val lavender = if (dark) Color(0xFF242229) else Color(0xFFE8E2F1)
     return drawWithCache {
         val radius = maxOf(size.width, size.height, 1f)
         val highlights = listOf(

@@ -97,6 +97,9 @@ import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.ModelListSheet
 import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.rikkahub.ui.components.ai.ReasoningPicker
 import me.rerere.rikkahub.ui.components.ai.ChatTopBarCapsule
 import me.rerere.rikkahub.ui.components.ai.FilesPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
@@ -371,7 +374,6 @@ private fun ChatPageContent(
     val workspaceRepository: WorkspaceRepository = koinInject()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
     val activeReplyMessageId by vm.replyMessageId.collectAsStateWithLifecycle()
-    me.rerere.rikkahub.ui.components.ai.RequestBudgetDialog(conversation.id)
 
     val favorites by vm.favoriteNodes.collectAsStateWithLifecycle()
     var showLiveCall by remember(conversation.id) { mutableStateOf(false) }
@@ -394,6 +396,7 @@ private fun ChatPageContent(
     val picker = rememberModelListState(currentChatModel?.id, setting.providers, me.rerere.ai.provider.ModelType.CHAT)
     ModelListSheet(state = picker, onSelect = vm::setChatModel)
     var showFilesSheet by remember { mutableStateOf(false) }
+    var showReasoningPicker by remember { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
         inputState = inputState,
         setting = setting,
@@ -430,6 +433,7 @@ private fun ChatPageContent(
         previewMode = false
     }
 
+    AssistantWallpaperTheme(assistant = assistant) {
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
@@ -438,7 +442,7 @@ private fun ChatPageContent(
         Scaffold(
             topBar = {
                 TopBar(
-                    identity = if (preview) setting.corePersona?.name.orEmpty().ifBlank { assistant.name.ifBlank { "助手" } } else null,
+                    identity = if (preview || LocalReadingTheme.current.glass) setting.corePersona?.name.orEmpty().ifBlank { assistant.name.ifBlank { currentChatModel?.displayName ?: "助手" } } else null,
                     chooseModel = { if (setting.isNotConfigured()) openModelConnection() else picker.open() },
                     settings = setting,
                     conversation = conversation,
@@ -717,6 +721,13 @@ private fun ChatPageContent(
         )
 
         if (showLiveCall) GptLiveCallDialog(blockedByOtherAudio = liveCallBlocked, onDismiss = { showLiveCall = false })
+        if (showReasoningPicker) {
+            ReasoningPicker(
+                reasoningLevel = assistant.reasoningLevel,
+                onDismissRequest = { showReasoningPicker = false },
+                onUpdateReasoningLevel = { vm.updateAssistant(assistant.copy(reasoningLevel = it)) },
+            )
+        }
         if (showFilesSheet) {
             ChatFilesPickerSheet(
                 inputState = inputState,
@@ -730,9 +741,11 @@ private fun ChatPageContent(
                 onStartLiveCall = { showLiveCall = true },
                 liveCallBlocked = liveCallBlocked,
                 onChooseModel = { if (setting.isNotConfigured()) openModelConnection() else picker.open() },
+                onConfigureReasoning = { showReasoningPicker = true },
                 onDismiss = { showFilesSheet = false },
             )
         }
+    }
     }
 }
 
@@ -746,6 +759,7 @@ private fun ChatFilesPickerSheet(
     vm: ChatVM,
     attachmentPickerActions: ChatAttachmentPickerActions,
     onChooseModel: () -> Unit,
+    onConfigureReasoning: () -> Unit,
     onStartVoiceMode: () -> Unit,
     onStartLiveCall: () -> Unit,
     liveCallBlocked: Boolean,
@@ -771,6 +785,11 @@ private fun ChatFilesPickerSheet(
     ) {
         TextButton(onClick = { dismissAll(); onChooseModel() }, modifier = Modifier.fillMaxWidth()) {
             Text("选择模型 · " + (chatModel?.displayName ?: "未选择"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (LocalReadingTheme.current.glass && chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+            TextButton(onClick = { dismissAll(); onConfigureReasoning() }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.setting_provider_page_reasoning) + " · " + assistant.reasoningLevel.name)
+            }
         }
         val rp = conversation.config?.rp
         val scriptJob by vm.conversationJob.collectAsStateWithLifecycle()
@@ -933,7 +952,19 @@ private fun TopBar(
             }
         },
         title = {
-            if (identity != null) {
+            if (identity != null && LocalReadingTheme.current.glass) {
+                ChatTopBarCapsule(
+                    hazeState = hazeState,
+                    displaySetting = effectSetting,
+                    showBackground = true,
+                    modifier = Modifier.widthIn(max = 180.dp),
+                ) {
+                    TextButton(onClick = chooseModel) {
+                        Text("$identity ﹀", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            } else if (identity != null) {
                 Surface(
                     onClick = chooseModel,
                     shape = androidx.compose.foundation.shape.CircleShape,

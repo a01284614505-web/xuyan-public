@@ -63,6 +63,15 @@ data class TextGenerationResult(
     val usage: TokenUsage? = null,
 )
 
+/** Local display metadata for a user-initiated conversation's budget prompt.
+ * Not serialized as any provider request body. No message content. */
+@Serializable
+data class BudgetPromptSource(
+    val conversationTitle: String = "",
+    val assistantName: String = "",
+    val modelName: String = "",
+)
+
 @Serializable
 data class TextGenerationParams(
     val model: Model,
@@ -76,6 +85,13 @@ data class TextGenerationParams(
     val sessionId: String? = Uuid.random().toString(),
     // Per-request flag, set only by an explicit supported user chat entry point.
     val persistentReasoning: Boolean = false,
+    val budgetOverride: Int? = null,
+    val budgetTurnId: String? = null,
+    val budgetMeasurementSupplied: Boolean = false,
+    val budgetMeasuredContextTokens: Long? = null,
+    val budgetPromptSource: BudgetPromptSource? = null,
+    val budgetStrictOverride: Boolean? = null,
+    val budgetCheckpointId: String? = null,
 )
 
 @Serializable

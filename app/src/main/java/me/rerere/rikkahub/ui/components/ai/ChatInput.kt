@@ -169,7 +169,7 @@ fun ChatInput(
     val focusManager = LocalFocusManager.current
 
     val themeShape = MaterialTheme.shapes.largeIncreased
-    val containerShape = if (reading.active) ReadingComposerShape else RoundedCornerShape(
+    val containerShape = if (reading.glass) RoundedCornerShape(28.dp) else if (reading.active) ReadingComposerShape else RoundedCornerShape(
         topStart = themeShape.topStart,
         topEnd = themeShape.topEnd,
         bottomEnd = themeShape.bottomEnd,
@@ -228,6 +228,49 @@ fun ChatInput(
         }
     }
 
+    @Composable
+    fun MicrophoneControl() {
+        AsrButton(
+            state = asrState,
+            onClick = {
+                when (asrState.status) {
+                    ASRStatus.Listening -> asr.stop()
+                    ASRStatus.Idle, ASRStatus.Error -> {
+                        if (!asrPermission.allRequiredPermissionsGranted) {
+                            asrPermission.requestPermissions()
+                        } else {
+                            asrBaseText = state.textContent.text.toString()
+                            asr.start { transcript ->
+                                val spacer =
+                                    if (asrBaseText.isBlank() || transcript.isBlank()) "" else " "
+                                state.setMessageText(asrBaseText + spacer + transcript)
+                            }
+                        }
+                    }
+
+                    ASRStatus.Connecting, ASRStatus.Stopping -> {}
+                }
+            }
+        )
+    }
+
+    @Composable
+    fun SendControl(visible: Boolean) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+        ) {
+            SendButton(
+                loading = loading,
+                empty = state.isEmpty(),
+                onClick = { sendMessage() },
+                onLongClick = { sendMessageWithoutAnswer() },
+            )
+        }
+    }
+    if (loading || asrState.isRecording) KeepScreenOn()
+
     // 底部渐变遮罩：从输入区顶部一直过渡到屏幕底部（键盘弹出时到键盘上沿），避免消息透到系统导航栏
     val scrimColor = MaterialTheme.colorScheme.background
     val imeInsets = WindowInsets.ime
@@ -275,8 +318,23 @@ fun ChatInput(
                 ),
                 color = if (effectSetting.enableBlurEffect) Color.Transparent else containerColor,
             ) {
+                BoxWithConstraints {
+                    val layout = glassComposerLayout(
+                        widthDp = maxWidth.value - 16f,
+                        editing = state.isEditing(),
+                        hasDraft = !state.isEmpty(),
+                        generating = loading,
+                        asrAvailable = asrState.isAvailable,
+                        asrRecording = asrState.isRecording,
+                        voiceActive = voiceState.isActive,
+                        hasQuickMessages = remember(settings.quickMessages, assistant.quickMessageIds) {
+                            settings.getQuickMessagesOfAssistant(assistant).isNotEmpty()
+                        },
+                        fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale,
+                    )
+                    val compactGlass = reading.glass && layout.compact
                 Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = if (compactGlass) 2.dp else 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (voiceState.phase != VoicePhase.Off) {
@@ -293,126 +351,125 @@ fun ChatInput(
                         MediaFileInputRow(state = state)
                     }
 
-                    TextInputRow(
-                        state = state,
-                        assistant = assistant,
-                        completionProviders = completionProviders,
-                        onSendMessage = { sendMessage() },
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        ActionIconButton(onClick = onMoreClick) {
-                            Icon(HugeIcons.Add01, stringResource(R.string.more_options))
+                    if (compactGlass) {
+                        if (runningBackgroundTasks > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BackgroundTasksButton(running = runningBackgroundTasks, onClick = onShowBackgroundTasks)
+                            }
                         }
                         Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            BoxWithConstraints(Modifier.weight(1f, fill = false)) {
-                                val modelButtonWidth = maxWidth.coerceAtMost(148.dp)
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    if (reading.active && modelButtonWidth >= 88.dp) {
-                                        Surface(
-                                            onClick = { modelListState.open() },
-                                            shape = CircleShape,
-                                            color = colors.secondaryContainer,
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .widthIn(max = modelButtonWidth)
-                                                    .heightIn(min = 44.dp)
-                                                    .padding(horizontal = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Text(
-                                                    text = chatModel?.displayName ?: stringResource(R.string.model_list_select_model),
-                                                    modifier = Modifier.weight(1f, fill = false),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Icon(HugeIcons.ArrowDown01, null, modifier = Modifier.size(14.dp))
-                                            }
-                                        }
-                                    } else {
-                                        ModelSelectorButton(state = modelListState, onlyIcon = true)
-                                    }
-
-                                    // Reasoning
-                                    if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
-                                        ReasoningButton(
-                                            reasoningLevel = assistant.reasoningLevel,
-                                            onUpdateReasoningLevel = {
-                                                onUpdateAssistant(assistant.copy(reasoningLevel = it))
-                                            },
-                                            onlyIcon = true,
-                                        )
-                                    }
+                            IconButton(onClick = onMoreClick) {
+                                Icon(HugeIcons.Add01, stringResource(R.string.more_options))
+                            }
+                            TextInputRow(
+                                state = state,
+                                assistant = assistant,
+                                completionProviders = completionProviders,
+                                onSendMessage = { sendMessage() },
+                                modifier = Modifier.weight(1f),
+                                compact = true,
+                            )
+                            if (layout.showMicrophone) MicrophoneControl()
+                            SendControl(layout.showSend)
+                        }
+                    } else {
+                        TextInputRow(
+                            state = state,
+                            assistant = assistant,
+                            completionProviders = completionProviders,
+                            onSendMessage = { sendMessage() },
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (reading.glass) {
+                                IconButton(onClick = onMoreClick) {
+                                    Icon(HugeIcons.Add01, stringResource(R.string.more_options))
+                                }
+                            } else {
+                                ActionIconButton(onClick = onMoreClick) {
+                                    Icon(HugeIcons.Add01, stringResource(R.string.more_options))
                                 }
                             }
-
-                            if (runningBackgroundTasks > 0) {
-                                BackgroundTasksButton(
-                                    running = runningBackgroundTasks,
-                                    onClick = onShowBackgroundTasks,
-                                )
-                            }
-                        }
-
-                        if (!voiceState.isActive && (asrState.isAvailable || asrState.isRecording)) {
-                            AsrButton(
-                                state = asrState,
-                                onClick = {
-                                    when (asrState.status) {
-                                        ASRStatus.Listening -> asr.stop()
-                                        ASRStatus.Idle, ASRStatus.Error -> {
-                                            if (!asrPermission.allRequiredPermissionsGranted) {
-                                                asrPermission.requestPermissions()
-                                            } else {
-                                                asrBaseText = state.textContent.text.toString()
-                                                asr.start { transcript ->
-                                                    val spacer =
-                                                        if (asrBaseText.isBlank() || transcript.isBlank()) "" else " "
-                                                    state.setMessageText(asrBaseText + spacer + transcript)
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (!reading.glass) BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                                    val modelButtonWidth = maxWidth.coerceAtMost(148.dp)
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        if (reading.active && modelButtonWidth >= 88.dp) {
+                                            Surface(
+                                                onClick = { modelListState.open() },
+                                                shape = CircleShape,
+                                                color = colors.secondaryContainer,
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .widthIn(max = modelButtonWidth)
+                                                        .heightIn(min = 44.dp)
+                                                        .padding(horizontal = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Text(
+                                                        text = chatModel?.displayName ?: stringResource(R.string.model_list_select_model),
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Icon(HugeIcons.ArrowDown01, null, modifier = Modifier.size(14.dp))
                                                 }
                                             }
+                                        } else {
+                                            ModelSelectorButton(state = modelListState, onlyIcon = true)
                                         }
-
-                                        ASRStatus.Connecting, ASRStatus.Stopping -> {}
+                                        // Reasoning
+                                        if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+                                            ReasoningButton(
+                                                reasoningLevel = assistant.reasoningLevel,
+                                                onUpdateReasoningLevel = {
+                                                    onUpdateAssistant(assistant.copy(reasoningLevel = it))
+                                                },
+                                                onlyIcon = true,
+                                            )
+                                        }
                                     }
                                 }
-                            )
-                        }
-
-                        // 录音中熄屏会截断语音输入；两种情况共用一个，各放一个的话先结束的那个会清掉亮屏标记
-                        if (loading || asrState.isRecording) {
-                            KeepScreenOn()
-                        }
-
-                        AnimatedVisibility(
-                            visible = !asrState.isRecording,
-                            enter = fadeIn() + scaleIn(),
-                            exit = fadeOut() + scaleOut(),
-                        ) {
-                            SendButton(
-                                loading = loading,
-                                empty = state.isEmpty(),
-                                onClick = { sendMessage() },
-                                onLongClick = { sendMessageWithoutAnswer() },
-                            )
+                                if (runningBackgroundTasks > 0) {
+                                    BackgroundTasksButton(
+                                        running = runningBackgroundTasks,
+                                        onClick = onShowBackgroundTasks,
+                                    )
+                                }
+                            }
+                            if (reading.glass) {
+                                if (layout.showMicrophone) MicrophoneControl()
+                                SendControl(layout.showSend)
+                            } else {
+                                if (!voiceState.isActive && (asrState.isAvailable || asrState.isRecording)) MicrophoneControl()
+                                SendControl(!asrState.isRecording)
+                            }
                         }
                     }
+                }
                 }
             }
 
@@ -520,16 +577,14 @@ private fun TextInputRow(
     assistant: Assistant,
     completionProviders: List<ChatCompletionProvider>,
     onSendMessage: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val settings = LocalSettings.current
     val windowHeight = LocalWindowInfo.current.containerDpSize.height
     val density = androidx.compose.ui.platform.LocalDensity.current
     val available = windowHeight - with(density) { WindowInsets.ime.getBottom(this).toDp() }
-    val maxInputLines = when {
-        me.rerere.rikkahub.ui.astraPreview && available < 500.dp * density.fontScale -> 2
-        windowHeight < 500.dp -> 2
-        else -> 5
-    }
+    val maxInputLines = composerMaxLines(available.value, density.fontScale)
     val filesManager: FilesManager = koinInject()
     val quickMessages = remember(settings.quickMessages, assistant.quickMessageIds) {
         settings.getQuickMessagesOfAssistant(assistant)
@@ -538,7 +593,7 @@ private fun TextInputRow(
     var isEditingReasoning by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (state.isEditing()) {
@@ -687,7 +742,7 @@ private fun TextInputRow(
                 focusedContainerColor = Color.Transparent,
                 unfocusedContainerColor = Color.Transparent,
             ),
-            trailingIcon = if (isFocused) {
+            trailingIcon = if (isFocused && (!compact || state.textContent.text.length >= 90 || state.textContent.text.contains('\n'))) {
                 {
                     IconButton(onClick = { isFullScreen = true }) {
                         Icon(HugeIcons.Fullscreen, "全屏编辑")

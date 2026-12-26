@@ -138,10 +138,10 @@ fun RpEditor(
                     RpImporter.importPreset(text)
                 }
                 draft = draft.copy(enabled = draft.enabled && preset.selectedOrder != null, preset = preset,
-                    extensions = draft.extensions.copy(rules = emptyList(), rulesEnabled = false, choicesEnabled = false, interactiveHtml = false, presetSampling = false, bindings = emptyMap()))
+                    extensions = draft.extensions.copy(rules = emptyList(), rulesEnabled = false, visualRulesEnabled = true, ruleImportIssues = emptyList(), choicesEnabled = false, interactiveHtml = false, presetSampling = false, bindings = emptyMap()))
                 val ext = preset.source["extensions"] as? kotlinx.serialization.json.JsonObject
                 reviewPreset = (ext?.get("regex_scripts") ?: preset.source["regex_scripts"]) is kotlinx.serialization.json.JsonArray
-                page = if (reviewPreset) 3 else 1
+                page = if (reviewPreset) 4 else 1
                 errorMessage = null
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -209,7 +209,8 @@ fun RpEditor(
             (initial.card != draft.card || initial.openingIndex != draft.openingIndex)
         ) confirmStory = true else save(false)
     }
-    val lists = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
+    // 每个 RP 页面分别保留滚动位置（含新增美化页）。
+    val lists = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
     Dialog(onDismissRequest = ::leave, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = readingPageContainer()) {
             Column(Modifier.fillMaxSize().readingBackdrop()
@@ -242,13 +243,14 @@ fun RpEditor(
                                 pickWorld = true
                                 page = 2
                             })
-                            DropdownMenuItem(text = { Text("正则与快捷回复") }, onClick = { importing = false; pickExtensions = true; page = 3 })
+                            DropdownMenuItem(text = { Text("美化正则") }, onClick = { importing = false; pickExtensions = true; page = 4 })
+                            DropdownMenuItem(text = { Text("快捷回复") }, onClick = { importing = false; pickExtensions = true; page = 3 })
                         }
                     }
                     TextButton(enabled = !busy && !generating && (!draft.enabled || order != null), onClick = ::requestSave) { Text("保存") }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("角色", "预设", "世界书", "扩展").forEachIndexed { index, label ->
+                    listOf("角色", "预设", "世界书", "扩展", "美化").forEachIndexed { index, label ->
                         if (!assistantDefaults || index != 2) {
                             Surface(
                                 onClick = { page = index }, modifier = Modifier.weight(1f),
@@ -279,13 +281,13 @@ fun RpEditor(
                     contentPadding = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).asPaddingValues(),
                     verticalArrangement = Arrangement.spacedBy(if (page == 1) 3.dp else 8.dp),
                 ) {
-                    if (page == 3) item {
+                    if (page == 3 || page == 4) item {
                         if (!draft.enabled) {
                             TextButton(enabled = order != null, onClick = { draft = draft.copy(enabled = true) }) {
                                 Text(if (order == null) "请先在预设页选择顺序" else "RP 未开启 · 点此启用")
                             }
                         }
-                        RpExtensionPanel(draft, reviewPreset, { reviewPreset = false }, pickExtensions, { pickExtensions = false }, allowTavernScripts = !assistantDefaults) { draft = draft.copy(extensions = it) }
+                        RpExtensionPanel(draft, reviewPreset, { reviewPreset = false }, pickExtensions, { pickExtensions = false }, allowTavernScripts = !assistantDefaults, beautyOnly = page == 4) { draft = draft.copy(extensions = it) }
                     }
                     if (page == 0) item {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -296,6 +298,34 @@ fun RpEditor(
                                 AutoAIIcon(name = "tavern")
                             }
                             IconButton(onClick = { showProfile = !showProfile }) { Icon(HugeIcons.PencilEdit01, "编辑角色") }
+                        }
+                    }
+                    if (page == 0 && !assistantDefaults) item {
+                        CardGroup(title = { Text("RP 上下文预算调试") }) {
+                            item(headlineContent = { Text("当前会话预算") }, supportingContent = {
+                                Text(if (draft.requestBudgetOverride == null) "继承全局偏好" else if (draft.requestBudgetOverride == 0) "本会话关闭预算提醒" else "${draft.requestBudgetOverride} tokens")
+                            })
+                            formItem {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = { draft = draft.copy(requestBudgetOverride = null) }) { Text("继承") }
+                                TextButton(onClick = { draft = draft.copy(requestBudgetOverride = 0) }) { Text("关闭") }
+                                TextButton(onClick = { draft = draft.copy(requestBudgetOverride = draft.requestBudgetOverride?.takeIf { it > 0 } ?: 128000) }) { Text("自定义") }
+                            }
+                            Text(when (draft.requestBudgetStrictOverride) {
+                                true -> "严格审批：超个人预算时暂停"
+                                false -> "普通提醒：不暂停发送"
+                                null -> "审批方式继承全局"
+                            })
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = { draft = draft.copy(requestBudgetStrictOverride = null) }) { Text("继承") }
+                                TextButton(onClick = { draft = draft.copy(requestBudgetStrictOverride = false) }) { Text("仅提醒") }
+                                TextButton(onClick = { draft = draft.copy(requestBudgetStrictOverride = true) }) { Text("严格审批") }
+                            }
+                            if ((draft.requestBudgetOverride ?: 0) > 0) {
+                                me.rerere.ui.components.OutlinedNumberInput(
+                                    value = draft.requestBudgetOverride ?: 128000, onValueChange = { draft = draft.copy(requestBudgetOverride = it.coerceAtLeast(1)) }, modifier = Modifier.fillMaxWidth())
+                            }
+                            }
                         }
                     }
                     if (page == 0) item {

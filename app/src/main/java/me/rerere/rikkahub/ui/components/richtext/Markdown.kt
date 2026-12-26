@@ -240,8 +240,8 @@ private fun citationWidget(link: MarkdownInline.Link, onClick: (String) -> Unit)
     val text = link.children.plainText()
     if (!text.startsWith("citation,")) return null
     val domain = text.substringAfter("citation,")
-    val id = link.destination
-    if (id.length != 6) {
+    val id = link.destination.trim()
+    if (!me.rerere.ai.provider.isSupportedSearchCitationId(id)) {
         // id 不合法的引用没法跳转，不显示
         return ComposableInline {}
     }

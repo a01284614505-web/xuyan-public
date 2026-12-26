@@ -2,6 +2,7 @@ package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.contentOrNull
+import me.rerere.ai.ui.ReasoningType
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
@@ -49,3 +50,24 @@ internal fun parseReasoningDetailsSummary(details: JsonElement?): String? =
             else -> null
         }
     }?.joinToString("")?.ifEmpty { null }
+
+/** Only label visible text a public summary when explicitly identified by the provider.
+ * Legacy reasoning_content / reasoning are intentionally not guessed to be public summaries.
+ */
+internal fun chatCompletionsReasoningType(details: JsonElement?, visibleText: String?): ReasoningType {
+    if (visibleText.isNullOrEmpty()) return ReasoningType.REASONING_TEXT
+    val visibleDetails = details?.jsonArrayOrNull.orEmpty().mapNotNull { element ->
+        val detail = element.jsonObjectOrNull ?: return@mapNotNull null
+        val type = detail["type"]?.jsonPrimitiveOrNull?.contentOrNull
+        val text = when (type) {
+            "reasoning.summary" -> detail["summary"]?.jsonPrimitiveOrNull?.contentOrNull
+            "reasoning.text" -> detail["text"]?.jsonPrimitiveOrNull?.contentOrNull
+            else -> null
+        }
+        text?.takeIf(String::isNotEmpty)?.let { type to it }
+    }
+    return if (visibleDetails.isNotEmpty() &&
+        visibleDetails.all { it.first == "reasoning.summary" } &&
+        visibleDetails.joinToString("") { it.second } == visibleText
+    ) ReasoningType.SUMMARY_TEXT else ReasoningType.REASONING_TEXT
+}

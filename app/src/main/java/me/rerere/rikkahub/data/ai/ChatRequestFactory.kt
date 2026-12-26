@@ -7,6 +7,7 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
@@ -18,24 +19,27 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
+import me.rerere.ai.provider.Modality
+import me.rerere.ai.provider.DeferredAttachmentContext
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.supportsPersistentReasoning
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.limitContext
 import me.rerere.ai.ui.withoutPersistentRunTransport
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.attachmentReader
+import me.rerere.rikkahub.data.ai.tools.extractDeferredDocument
+import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.ai.tools.findForbiddenMemoryContent
 import me.rerere.rikkahub.data.ai.tools.withoutExpiredMemorySnapshots
 import me.rerere.rikkahub.data.ai.tools.withoutConversationAccess
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
-import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
-import me.rerere.rikkahub.data.ai.transformers.OcrTransformer
 import me.rerere.rikkahub.data.ai.transformers.OutputMessageTransformer
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
 import me.rerere.rikkahub.data.ai.transformers.PromptInjectionTransformer
@@ -87,6 +91,9 @@ class ChatTurnContext(
     val tools: List<Tool>,
     val rp: RpConfig = RpConfig(),
     val isolatedStory: Boolean = false,
+    val budgetTurnId: String = Uuid.random().toString(),
+    val budgetPromptSource: me.rerere.ai.provider.BudgetPromptSource? = null,
+    val attachments: DeferredAttachmentContext? = null,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -104,8 +111,6 @@ class ChatRequestFactory(
         TimeReminderTransformer,
         PromptInjectionTransformer,
         PlaceholderTransformer,
-        DocumentAsPromptTransformer,
-        OcrTransformer,
         templateTransformer,
         WorkspaceReminderTransformer(workspaceRepository),
     )
@@ -136,12 +141,25 @@ class ChatRequestFactory(
             ?: throw IllegalStateException("No chat model selected")
         val model = if (conversation.isolatedStory) selectedModel.copy(tools = emptySet()) else selectedModel
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        val attachmentContext = DeferredAttachmentContext(
+            context.filesDir.resolve(FileFolders.UPLOAD), conversation.id, assistant.id,
+            readerEnabled = !conversation.isolatedStory && !model.persistentReasoning && ModelAbility.TOOL in model.abilities,
+            vision = Modality.IMAGE in model.inputModalities,
+            initialAudioVideo = provider is ProviderSetting.Google,
+            extractComplex = ::extractDeferredDocument,
+        )
+        withContext(Dispatchers.IO) { attachmentContext.updateSelectedHistory(sourceMessages) }
         return ChatTurnContext(
             settings = settings,
             assistant = assistant,
             model = model,
             providerSetting = provider,
             conversationId = conversation.id,
+            attachments = attachmentContext,
+            budgetPromptSource = me.rerere.ai.provider.BudgetPromptSource(
+                conversationTitle = conversation.title.take(160), assistantName = assistant.name.take(100),
+                modelName = model.displayName.ifBlank { model.modelId }.take(100),
+            ),
             conversationSystemPrompt = conversation.customSystemPrompt,
             rp = conversation.config?.rp ?: RpConfig(),
             isolatedStory = conversation.isolatedStory,
@@ -155,7 +173,7 @@ class ChatRequestFactory(
                 memorySource = sourceMessages.lastOrNull { it.role == MessageRole.USER }
                     ?.takeIf { !it.isSynthetic && it.toText().isNotBlank() && findForbiddenMemoryContent(it.toText()) == null }
                     ?.let { MemorySource(conversation.id.toString(), it.id.toString()) },
-            ),
+            ) + if (attachmentContext.exposesReader()) listOf(attachmentReader(attachmentContext)) else emptyList(),
         )
     }
 
@@ -172,6 +190,7 @@ class ChatRequestFactory(
         freshReply: Boolean = false,
         sequenceInstruction: String = "",
         pauseAfterTools: (UIMessage) -> Boolean = { false },
+        protectedHistoryFrom: Uuid? = null,
     ): Pair<AgentRequest, AgentHooks> {
         require(freshReply || messages.lastOrNull()?.let { it.role == MessageRole.ASSISTANT && it.isPersistentReasoningRun } != true) {
             "持续推理任务不能跨请求续跑，请发送新的用户消息。"
@@ -207,7 +226,7 @@ class ChatRequestFactory(
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 Log.i(TAG, "prepareStep: ${turn.model.id}")
-                val original = buildStep(turn, messages, processingStatus)
+                val original = buildStep(turn, messages, processingStatus, protectedHistoryFrom = protectedHistoryFrom)
                 val base = if (persistent) original.copy(params = original.params.copy(persistentReasoning = true)) else original
                 val step = if (freshReply && base.messages.lastOrNull()?.role == MessageRole.ASSISTANT &&
                     messages.lastOrNull()?.getTools().isNullOrEmpty()
@@ -278,6 +297,7 @@ class ChatRequestFactory(
         val (requestMessages, params) = buildStep(
             turn, messages,
             contextMessageLimit = if (rebuildFromOriginals) 0 else turn.assistant.contextMessageLimit,
+            allowAttachmentRead = false,
         )
         // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
         val result = withRetry(
@@ -291,7 +311,8 @@ class ChatRequestFactory(
                 providerSetting = turn.providerSetting,
                 messages = requestMessages + UIMessage.user(compressPrompt),
                 // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存
-                params = params.copy(maxTokens = null),
+                params = params.copy(maxTokens = null, budgetMeasurementSupplied = true,
+                    budgetMeasuredContextTokens = null, budgetTurnId = null),
             )
         }
         val finishReason = result.finishReason?.lowercase()
@@ -326,8 +347,13 @@ class ChatRequestFactory(
         model: Model,
         history: List<UIMessage>,
     ): List<UIMessage> {
-        val safeHistory = history.map { it.withoutPersistentRunTransport() }
         val assistant = settings.getAssistantOf(conversation)
+        val deferred = DeferredAttachmentContext(context.filesDir.resolve(FileFolders.UPLOAD), conversation.id, assistant.id,
+            readerEnabled = false, vision = false)
+        val raw = history.map { it.withoutPersistentRunTransport() }
+        val safeHistory = withContext(Dispatchers.IO) {
+            deferred.project(raw, raw, allowFirstMedia = false, allowReader = false)
+        }
         val rp = conversation.config?.rp ?: RpConfig()
         if (conversation.isolatedStory) {
             check(rp.enabled)
@@ -357,6 +383,8 @@ class ChatRequestFactory(
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         contextMessageLimit: Int = turn.assistant.contextMessageLimit,
         reportRp: ((RpAssembler.Result) -> Unit)? = null,
+        protectedHistoryFrom: Uuid? = null,
+        allowAttachmentRead: Boolean = true,
     ): StepRequest {
         val assistant = turn.assistant
         // Sanitize only assistant transport envelopes on the outbound copy. Historical
@@ -365,15 +393,12 @@ class ChatRequestFactory(
         val outboundHistory = if (turn.rp.enabled || !assistant.enableRecentChatsReference) {
             filtered.withoutConversationAccess()
         } else filtered
+        var rpReport: RpAssembler.Result? = null
         val requestMessages = if (turn.rp.enabled) {
             val history = outboundHistory.withoutExpiredMemorySnapshots("denied")
-                .limitContext(contextMessageLimit).withContinuationHint()
-                .transforms(
-                    transformers = listOf(DocumentAsPromptTransformer),
-                    context = context, model = turn.model, assistant = assistant, settings = turn.settings,
-                    processingStatus = processingStatus,
-                ).expandNotices()
-            me.rerere.rikkahub.data.rp.assembleRpRequest(turn.rp.tavernForPrompt(messages), history, mvuHistory = messages).also { reportRp?.invoke(it) }.messages
+                .limitContextKeepingToolBoundary(contextMessageLimit, protectedHistoryFrom).withContinuationHint()
+                .expandNotices()
+            me.rerere.rikkahub.data.rp.assembleRpRequest(turn.rp.tavernForPrompt(messages), history, mvuHistory = messages).also { rpReport = it }.messages
         } else {
             val memoryRevision = if (assistant.enableMemory) memoryGraphRepository.revision(assistant.memoryId, assistant.id) else "denied"
             val currentMessages = outboundHistory.withoutExpiredMemorySnapshots(memoryRevision)
@@ -405,7 +430,7 @@ class ChatRequestFactory(
                 if (system.isNotBlank()) {
                     add(UIMessage.system(prompt = system).copy(isSynthetic = true))
                 }
-                addAll(currentMessages.limitContext(contextMessageLimit).withContinuationHint())
+                addAll(currentMessages.limitContextKeepingToolBoundary(contextMessageLimit, protectedHistoryFrom).withContinuationHint())
             }.transforms(
                 transformers = inputTransformers,
                 context = context,
@@ -416,6 +441,15 @@ class ChatRequestFactory(
                 workspaceCwd = turn.workspaceCwd,
             ).expandNotices()
         }
+        val attachments = turn.attachments ?: DeferredAttachmentContext(
+            context.filesDir.resolve(FileFolders.UPLOAD), turn.conversationId, turn.assistant.id,
+            readerEnabled = false, vision = Modality.IMAGE in turn.model.inputModalities,
+        )
+        val projectedMessages = withContext(Dispatchers.IO) {
+            attachments.project(requestMessages, messages, allowFirstMedia = allowAttachmentRead,
+                allowReader = allowAttachmentRead && turn.tools.any { it.name == DeferredAttachmentContext.READ_TOOL })
+        }
+        rpReport?.let { reportRp?.invoke(it.copy(messages = projectedMessages)) }
         val sampling = if (turn.rp.enabled && turn.rp.extensions.presetSampling) turn.rp.preset?.sampling() else null
         val params = TextGenerationParams(
             model = turn.model,
@@ -433,8 +467,15 @@ class ChatRequestFactory(
                 addAll(turn.model.customBodies)
             },
             sessionId = turn.conversationId.toString(),
+            budgetTurnId = turn.budgetTurnId,
+            budgetPromptSource = turn.budgetPromptSource,
+            budgetMeasurementSupplied = true,
+            budgetMeasuredContextTokens = me.rerere.ai.provider.actualContextTokens(messages, turn.model),
+            budgetOverride = if (turn.rp.enabled) turn.rp.requestBudgetOverride else null,
+            budgetStrictOverride = if (turn.rp.enabled) turn.rp.requestBudgetStrictOverride else null,
+            budgetCheckpointId = messages.lastOrNull { it.isContextCheckpoint }?.id?.toString(),
         )
-        return StepRequest(requestMessages, params)
+        return StepRequest(projectedMessages, params)
     }
 }
 

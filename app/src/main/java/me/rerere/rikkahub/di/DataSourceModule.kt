@@ -271,8 +271,8 @@ val dataSourceModule = module {
         ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>(),
             requestBudget = {
                 val network = settingsStore.settingsFlow.value.networkSetting
-                me.rerere.ai.provider.RequestBudget(network.maxEstimatedInputTokens, network.searchContextResultCount, network.initialSearchCharacters)
-            }, budgetDecision = broker::request)
+                me.rerere.ai.provider.RequestBudget(network.maxEstimatedInputTokens, network.searchContextResultCount, network.initialSearchCharacters, network.budgetApprovalTimeoutSeconds, network.budgetStrictApproval)
+            }, budgetDecision = broker::request, budgetObservation = broker::observe)
 
     }
 

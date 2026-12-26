@@ -52,7 +52,7 @@ private const val TAG = "OpenAIProvider"
 class OpenAIProvider(
     private val client: OkHttpClient,
     context: Context? = null,
-    logPayloads: Boolean = true,
+    logPayloads: Boolean = false,
 ) : Provider<ProviderSetting.OpenAI> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
 

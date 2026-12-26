@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -19,6 +20,23 @@ import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonObjectOrNull
+
+// A summary whose provider item identity never arrives is display-only. Never turn
+// the local stream key into a provider reasoning ID or replay an unbound item.
+internal const val LOCAL_UNBOUND_SUMMARY = "local_unbound_responses_summary"
+
+private val publicSummaryEvents = setOf(
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_summary_part.added",
+    "response.reasoning_summary_part.done",
+    "response.reasoning_summary_text.done",
+)
+
+private data class PublicSummaryUpdate(
+    val type: String,
+    val summaryIndex: Int,
+    val text: String?,
+)
 
 internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     private val state = ResponseStreamState()
@@ -40,24 +58,42 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     private fun parseEvent(payload: JsonObject, eventType: String?): List<StreamChunk> {
         val chunkType = eventType ?: error("chunk type not found")
         val outputIndex = payload["output_index"]?.jsonPrimitive?.intOrNull
-        val itemId = payload["item_id"]?.jsonPrimitive?.contentOrNull
-            ?: outputIndex?.let { state.itemIdsByOutputIndex[it] }
+        val explicitItemId = payload["item_id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+        val itemId = explicitItemId ?: outputIndex?.let { state.itemIdsByOutputIndex[it] }
         val contentIndex = payload["content_index"]?.jsonPrimitive?.intOrNull ?: 0
         val summaryIndex = payload["summary_index"]?.jsonPrimitive?.intOrNull ?: contentIndex
         val textId = itemId?.let { "$it:text:$contentIndex" }
-        val summaryReasoningId = itemId?.let { "$it:reasoning:summary:$summaryIndex" }
         val contentReasoningId = itemId?.let { "$it:reasoning:content:$contentIndex" }
+
+        if (chunkType in publicSummaryEvents) {
+            val summaryText = if (chunkType == "response.reasoning_summary_text.delta") {
+                payload["delta"]?.jsonPrimitive?.contentOrNull
+            } else {
+                payload["text"]?.jsonPrimitive?.contentOrNull
+                    ?: payload["part"]?.jsonObjectOrNull?.get("text")?.jsonPrimitive?.contentOrNull
+            }
+            val update = PublicSummaryUpdate(chunkType, summaryIndex, summaryText)
+            val summaryItemId = explicitItemId ?: itemId?.takeIf { it in state.reasoningMetadata }
+            if (summaryItemId == null) {
+                // Some compatible gateways omit item_id and send the summary before
+                // output_item.added. Store only the provider's visible public text.
+                if (outputIndex != null) state.deferPublicSummary(outputIndex, update)
+                return emptyList()
+            }
+            val mappedIndex = state.associateOutputIndex(outputIndex, summaryItemId)
+            // The event itself can carry the genuine provider identity even when a
+            // gateway omits output_item.added/done completely.
+            val metadata = state.reasoningMetadata.getOrPut(summaryItemId) {
+                OpenAIReasoningMetadata(reasoningId = summaryItemId).toMetadata()
+            }
+            return state.flushPendingPublicSummary(mappedIndex, summaryItemId, metadata) +
+                state.applyPublicSummary(summaryItemId, update, metadata)
+        }
 
         return when (chunkType) {
             "response.output_text.delta" -> state.textDelta(
                 textId ?: error("item_id not found"),
                 payload["delta"]?.jsonPrimitive?.contentOrNull ?: "",
-            )
-            "response.reasoning_summary_text.delta" -> state.reasoningDelta(
-                summaryReasoningId ?: return emptyList(),
-                payload["delta"]?.jsonPrimitive?.contentOrNull ?: "",
-                state.reasoningMetadata[itemId],
-                ReasoningType.SUMMARY_TEXT,
             )
             "response.reasoning_text.delta" -> state.reasoningDelta(
                 contentReasoningId ?: error("item_id not found"),
@@ -75,27 +111,21 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             }
             "response.content_part.done", "response.output_text.done" ->
                 state.endText(textId ?: error("item_id not found"))
-            "response.reasoning_summary_part.added" -> {
-                val id = summaryReasoningId ?: return emptyList()
-                val metadata = state.reasoningMetadata[itemId]
-                state.startReasoning(id, metadata, ReasoningType.SUMMARY_TEXT) +
-                    (payload["part"]?.jsonObjectOrNull?.get("text")?.jsonPrimitive?.contentOrNull?.let {
-                        state.summarySnapshot(id, it, metadata)
-                    } ?: emptyList())
-            }
-            "response.reasoning_summary_part.done",
-            "response.reasoning_summary_text.done" -> {
-                val summary = payload["text"]?.jsonPrimitive?.contentOrNull
-                    ?: payload["part"]?.jsonObjectOrNull?.get("text")?.jsonPrimitive?.contentOrNull
-                if (summary == null || summaryReasoningId == null) emptyList()
-                else state.summarySnapshot(summaryReasoningId, summary, state.reasoningMetadata[itemId])
-            }
             "response.reasoning_text.done" -> emptyList()
             "response.output_item.added" -> {
                 val item = payload["item"]?.jsonObject ?: error("chunk item not found")
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
-                val id = item.itemIdOrCallId() ?: error("chunk id not found")
-                outputIndex?.let { state.itemIdsByOutputIndex[it] = id }
+                val id = if (type == "reasoning") item.reasoningItemId()
+                    ?: outputIndex?.let { state.itemIdsByOutputIndex[it] }?.takeIf { it in state.reasoningMetadata }
+                else item.itemIdOrCallId()
+                if (id == null && type == "reasoning") {
+                    // Do not abort the response solely because an abbreviated provider
+                    // lifecycle omitted identity. Preserve only public summary snapshots.
+                    if (outputIndex != null) state.deferPublicSummaryParts(outputIndex, item, final = false)
+                    return emptyList()
+                }
+                if (id == null) error("chunk id not found")
+                val mappedIndex = state.associateOutputIndex(outputIndex, id)
                 when (type) {
                     "function_call" -> {
                         val callId = item["call_id"]?.jsonPrimitive?.contentOrNull ?: id
@@ -112,9 +142,11 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                     "reasoning" -> {
                         state.reasoningMetadata[id] = OpenAIReasoningMetadata(
                             reasoningId = id,
-                            encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull,
+                            encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull
+                                ?: state.reasoningMetadata[id]?.get("encrypted_content")?.jsonPrimitive?.contentOrNull,
                         ).toMetadata()
-                        state.readSummaryParts(id, item, state.reasoningMetadata[id])
+                        state.flushPendingPublicSummary(mappedIndex, id, state.reasoningMetadata[id]) +
+                            state.readSummaryParts(id, item, state.reasoningMetadata[id], final = false)
                     }
                     else -> if (isOpenAIServerToolCall(type)) {
                         state.startServerTool(item.toOpenAIServerTool())
@@ -126,10 +158,17 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             "response.output_item.done" -> {
                 val item = payload["item"]?.jsonObject ?: error("chunk item not found")
                 val type = item["type"]?.jsonPrimitive?.content ?: error("chunk type not found")
-                val id = item.itemIdOrCallId() ?: error("chunk id not found")
-                outputIndex?.let { state.itemIdsByOutputIndex[it] = id }
+                val id = if (type == "reasoning") item.reasoningItemId()
+                    ?: outputIndex?.let { state.itemIdsByOutputIndex[it] }?.takeIf { it in state.reasoningMetadata }
+                else item.itemIdOrCallId()
+                if (id == null && type == "reasoning") {
+                    if (outputIndex != null) state.deferPublicSummaryParts(outputIndex, item, final = true)
+                    return emptyList()
+                }
+                if (id == null) error("chunk id not found")
+                val mappedIndex = state.associateOutputIndex(outputIndex, id)
                 when (type) {
-                    "reasoning" -> state.completeReasoningItem(id, item)
+                    "reasoning" -> state.completeReasoningItem(id, item, mappedIndex)
                     "image_generation_call" -> buildList {
                         addAll(state.startImage(id))
                         item["result"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotEmpty)?.let {
@@ -201,8 +240,11 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
     }
 
     // function_call 的 item.id 在规范中是可选的，只有 call_id 必填
+    private fun JsonObject.reasoningItemId(): String? =
+        this["id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+
     private fun JsonObject.itemIdOrCallId(): String? =
-        this["id"]?.jsonPrimitive?.contentOrNull ?: this["call_id"]?.jsonPrimitive?.contentOrNull
+        reasoningItemId() ?: this["call_id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
 
     private fun parseTerminalResponse(payload: JsonObject): List<StreamChunk> {
         val response = payload["response"]?.jsonObject
@@ -218,10 +260,25 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
         return buildList {
             // Some compatible providers send a summary only in the final response snapshot.
-            (response?.get("output") as? JsonArray)?.forEach { output ->
-                val item = output.jsonObjectOrNull ?: return@forEach
+            (response?.get("output") as? JsonArray)?.forEachIndexed { index, output ->
+                val item = output.jsonObjectOrNull ?: return@forEachIndexed
                 if (item["type"]?.jsonPrimitive?.contentOrNull == "reasoning") {
-                    item.itemIdOrCallId()?.let { addAll(state.completeReasoningItem(it, item)) }
+                    val id = item.reasoningItemId()
+                        ?: state.itemIdsByOutputIndex[index]?.takeIf { it in state.reasoningMetadata }
+                    if (id != null) {
+                        // The final output order is authoritative when the earlier
+                        // index-only events did not have an item lifecycle mapping.
+                        val mappedIndex = state.itemIdsByOutputIndex.entries.firstOrNull { it.value == id }?.key
+                        val resolvedIndex = mappedIndex ?: index.takeIf {
+                            state.itemIdsByOutputIndex[it] == null || state.itemIdsByOutputIndex[it] == id
+                        }
+                        if (resolvedIndex != null) state.itemIdsByOutputIndex[resolvedIndex] = id
+                        addAll(state.completeReasoningItem(id, item, resolvedIndex))
+                    } else {
+                        // No provider identity; still make actual visible summary
+                        // text readable locally, without opaque or synthesized IDs.
+                        addAll(state.readUnboundSummary(index, item))
+                    }
                 }
             }
             parseResponsesUsage(response?.get("usage") as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
@@ -277,6 +334,10 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
         private val knownReasoningIds = linkedSetOf<String>()
         private val completedReasoningItems = mutableSetOf<String>()
         private val summaries = mutableMapOf<String, String>()
+        private val authoritativeSummaryIds = mutableSetOf<String>()
+        private val completedSummaryParts = mutableSetOf<String>()
+        private val pendingPublicSummaries = linkedMapOf<Int, MutableList<PublicSummaryUpdate>>()
+        private val unboundSummaryMetadata = JsonObject(mapOf(LOCAL_UNBOUND_SUMMARY to JsonPrimitive(true)))
         private val openImageIds = linkedSetOf<String>()
         private val openToolIds = linkedSetOf<String>()
         private val openServerToolIds = linkedSetOf<String>()
@@ -286,6 +347,14 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
 
         fun abort() {
             finished = true
+        }
+
+        /** Keep an index bound to its established item; contradictory compatible
+         * gateway events may still use their actual explicit ID, never steal another. */
+        fun associateOutputIndex(index: Int?, id: String): Int? {
+            if (index == null || itemIdsByOutputIndex[index]?.let { it != id } == true) return null
+            itemIdsByOutputIndex[index] = id
+            return index
         }
 
         fun startText(id: String): List<StreamChunk> = buildList {
@@ -328,23 +397,98 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                 StreamChunk.ReasoningDelta(id, text, metadata, reasoningType)
         }
 
+        fun deferPublicSummary(outputIndex: Int, update: PublicSummaryUpdate) {
+            pendingPublicSummaries.getOrPut(outputIndex) { mutableListOf() }.add(update)
+        }
+
+        fun deferPublicSummaryParts(outputIndex: Int, item: JsonObject, final: Boolean) {
+            (item["summary"] as? JsonArray).orEmpty().forEachIndexed { index, element ->
+                val part = element.jsonObjectOrNull ?: return@forEachIndexed
+                if (part["type"]?.jsonPrimitive?.contentOrNull != "summary_text") return@forEachIndexed
+                val text = part["text"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                val type = if (final) "response.reasoning_summary_part.done" else "response.reasoning_summary_part.added"
+                deferPublicSummary(outputIndex, PublicSummaryUpdate(type, index, text))
+            }
+        }
+
+        fun applyPublicSummary(itemKey: String, update: PublicSummaryUpdate, metadata: JsonObject?): List<StreamChunk> {
+            val id = "$itemKey:reasoning:summary:${update.summaryIndex}"
+            return when (update.type) {
+                "response.reasoning_summary_text.delta" ->
+                    if (id in completedSummaryParts || itemKey in completedReasoningItems) emptyList()
+                    else reasoningDelta(id, update.text.orEmpty(), metadata, ReasoningType.SUMMARY_TEXT)
+                "response.reasoning_summary_part.added" ->
+                    if (id in completedSummaryParts || itemKey in completedReasoningItems) emptyList()
+                    else startReasoning(id, metadata, ReasoningType.SUMMARY_TEXT) +
+                        (update.text?.let { summarySnapshot(id, it, metadata, final = false) } ?: emptyList())
+                else -> update.text?.let { summarySnapshot(id, it, metadata) } ?: emptyList()
+            }
+        }
+
+        fun flushPendingPublicSummary(outputIndex: Int?, itemKey: String, metadata: JsonObject?): List<StreamChunk> {
+            val pending = outputIndex?.let { pendingPublicSummaries.remove(it) }.orEmpty()
+            return pending.groupBy { it.summaryIndex }.flatMap { (index, updates) ->
+                val id = "$itemKey:reasoning:summary:$index"
+                val existing = summaries[id].orEmpty()
+                val finalSnapshot = updates.lastOrNull {
+                    it.type in setOf("response.reasoning_summary_text.done", "response.reasoning_summary_part.done") &&
+                        !it.text.isNullOrEmpty()
+                }
+                when {
+                    // A later completed snapshot already contains the earlier fragments.
+                    id in completedSummaryParts && id in authoritativeSummaryIds -> emptyList()
+                    // An earlier full completion is never just a prefix of later deltas.
+                    finalSnapshot != null -> applyPublicSummary(itemKey, finalSnapshot, metadata)
+                    // Never append pending deltas behind an authoritative snapshot.
+                    id in authoritativeSummaryIds -> emptyList()
+                    existing.isEmpty() -> updates.flatMap { applyPublicSummary(itemKey, it, metadata) }
+                    else -> {
+                        // If a later item-id-only delta arrived before the mapping,
+                        // the deferred fragments belong before the already seen text.
+                        val prefix = updates.fold("") { current, update ->
+                            when (update.type) {
+                                "response.reasoning_summary_text.delta" -> current + update.text.orEmpty()
+                                else -> update.text?.takeIf(String::isNotEmpty) ?: current
+                            }
+                        }
+                        if (prefix.isEmpty()) emptyList()
+                        else {
+                            val combined = prefix + existing
+                            summaries[id] = combined
+                            startReasoning(id, metadata, ReasoningType.SUMMARY_TEXT) +
+                                StreamChunk.ReasoningDelta(id, combined, metadata, ReasoningType.SUMMARY_TEXT, replace = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun readUnboundSummary(outputIndex: Int, item: JsonObject? = null): List<StreamChunk> {
+            val localKey = "local-unbound-output-index:$outputIndex"
+            return flushPendingPublicSummary(outputIndex, localKey, unboundSummaryMetadata) +
+                (item?.let { readSummaryParts(localKey, it, unboundSummaryMetadata) } ?: emptyList())
+        }
+
         // Final summary snapshots are authoritative. Do not append them to deltas a second time.
-        fun summarySnapshot(id: String, text: String, metadata: JsonObject?): List<StreamChunk> {
-            if (text.isEmpty() || summaries[id] == text) return emptyList()
+        fun summarySnapshot(id: String, text: String, metadata: JsonObject?, final: Boolean = true): List<StreamChunk> {
+            if (final) completedSummaryParts.add(id)
+            if (text.isEmpty()) return emptyList()
+            authoritativeSummaryIds.add(id)
+            if (summaries[id] == text) return emptyList()
             summaries[id] = text
             return startReasoning(id, metadata, ReasoningType.SUMMARY_TEXT) +
                 StreamChunk.ReasoningDelta(id, text, metadata, ReasoningType.SUMMARY_TEXT, replace = true)
         }
 
-        fun readSummaryParts(itemId: String, item: JsonObject, metadata: JsonObject?): List<StreamChunk> =
+        fun readSummaryParts(itemId: String, item: JsonObject, metadata: JsonObject?, final: Boolean = true): List<StreamChunk> =
             (item["summary"] as? JsonArray).orEmpty().flatMapIndexed { index, element ->
                 val part = element.jsonObjectOrNull ?: return@flatMapIndexed emptyList()
                 if (part["type"]?.jsonPrimitive?.contentOrNull != "summary_text") return@flatMapIndexed emptyList()
                 val text = part["text"]?.jsonPrimitive?.contentOrNull ?: return@flatMapIndexed emptyList()
-                summarySnapshot("$itemId:reasoning:summary:$index", text, metadata)
+                summarySnapshot("$itemId:reasoning:summary:$index", text, metadata, final)
             }
 
-        fun completeReasoningItem(itemId: String, item: JsonObject): List<StreamChunk> {
+        fun completeReasoningItem(itemId: String, item: JsonObject, outputIndex: Int? = null): List<StreamChunk> {
             val metadata = OpenAIReasoningMetadata(
                 reasoningId = itemId,
                 encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull
@@ -352,6 +496,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             ).toMetadata()
             val previousMetadata = reasoningMetadata.put(itemId, metadata)
             return buildList {
+                addAll(flushPendingPublicSummary(outputIndex, itemId, metadata))
                 addAll(readSummaryParts(itemId, item, metadata))
                 if (itemId !in completedReasoningItems || previousMetadata != metadata ||
                     openReasoningIds.any { it.startsWith("$itemId:reasoning:") }) {
@@ -445,6 +590,9 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
             if (finished) return emptyList()
             finished = true
             return buildList {
+                // No item identity ever arrived. Keep received public text visible
+                // but mark it local-only so it won't be replayed in later requests.
+                pendingPublicSummaries.keys.toList().forEach { addAll(readUnboundSummary(it)) }
                 openTexts.keys.toList().forEach { addAll(endText(it)) }
                 reasoningMetadata.toMap().filterKeys { it !in completedReasoningItems }.forEach { (itemId, metadata) ->
                     addAll(endReasoningItem(itemId, metadata))

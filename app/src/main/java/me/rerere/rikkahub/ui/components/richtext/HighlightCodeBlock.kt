@@ -106,6 +106,19 @@ fun HighlightCodeBlock(
     val context = LocalContext.current
     val settings = LocalSettings.current
     val normalizedLanguage = remember(language) { language.lowercase() }
+    // Generated display-only HTML never falls through to the interactive JS preview.
+    if (normalizedLanguage == me.rerere.rikkahub.data.rp.RpStaticBeauty.LANGUAGE &&
+        completeCodeBlock && me.rerere.rikkahub.ui.pages.chat.LocalStaticRpBeauty.current
+    ) {
+        me.rerere.rikkahub.ui.pages.chat.RpStaticBeautyCard(code, modifier)
+        return
+    }
+    if (completeCodeBlock && normalizedLanguage in setOf("html", "htm", "svg") &&
+        me.rerere.rikkahub.ui.pages.chat.LocalDirectRpMarkup.current
+    ) {
+        me.rerere.rikkahub.ui.pages.chat.RpDirectMarkupCard(code, modifier)
+        return
+    }
     val interactive = me.rerere.rikkahub.ui.pages.chat.LocalInteractiveStory.current
     if (interactive != null && completeCodeBlock && normalizedLanguage in setOf("html", "htm", "") &&
         code.length <= 200000 && code.contains("<script", ignoreCase = true)

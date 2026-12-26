@@ -41,6 +41,9 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.WallpaperTextMode
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
 import me.rerere.rikkahub.ui.components.ai.ModelField
 import me.rerere.rikkahub.ui.components.ai.ModelListSheet
 import me.rerere.rikkahub.ui.components.ai.ReasoningButton
@@ -499,6 +502,25 @@ internal fun AssistantBasicContent(
             }
 
             if (!assistant.useGradientBackground && assistant.background != null) {
+                formItem(
+                    headlineContent = { Text("背景文字颜色") },
+                    supportingContent = { Text("仅影响当前助手的聊天界面。自动按背景明暗选择，必要时加遮罩。") },
+                ) {
+                    ConnectedChoiceButtons(
+                        options = WallpaperTextMode.entries,
+                        selected = assistant.backgroundTextMode,
+                        onSelect = { mode -> onUpdate(assistant.copy(backgroundTextMode = mode)) },
+                    ) { mode, selected ->
+                        ConnectedChoiceLabel(
+                            text = when (mode) {
+                                WallpaperTextMode.AUTO -> "自动"
+                                WallpaperTextMode.WHITE -> "白字"
+                                WallpaperTextMode.BLACK -> "黑字"
+                            },
+                            selected = selected,
+                        )
+                    }
+                }
                 val backgroundOpacity = assistant.backgroundOpacity.coerceIn(0f, 1f)
                 formItem(
                     headlineContent = { Text(stringResource(R.string.assistant_page_background_opacity)) },

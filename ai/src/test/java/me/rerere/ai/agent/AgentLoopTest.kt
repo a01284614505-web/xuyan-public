@@ -383,6 +383,49 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `new user input after a tool batch reaches the very next model request without replay`() = runTest {
+        val initial = UIMessage.user("search first")
+        val first = UIMessage.user("change direction")
+        val second = UIMessage.user("stop searching")
+        val delivered = mutableListOf<UIMessage>()
+        var executed = 0
+        val tools = listOf(tool("search") {
+            executed++
+            if (executed == 1) delivered += listOf(first, second)
+            ok()
+        })
+        val pauseForInput = object : AgentHooks by hooks {
+            override suspend fun shouldPause(message: UIMessage): Boolean {
+                assertTrue(message.getTools().all { it.isExecuted })
+                return delivered.isNotEmpty()
+            }
+        }
+        provider.stream {
+            toolCall("call-1", "search")
+            toolCall("call-2", "search")
+            finish()
+        }
+        val paused = runToEnd(request(messages = listOf(initial), tools = tools), pauseForInput).finished()
+        assertEquals(AgentFinishReason.Paused, paused.reason)
+        assertEquals(1, provider.requests.size)
+        assertEquals(2, executed)
+        assertTrue(paused.message.getTools().all { it.isExecuted })
+        val newHistory = listOf(initial, paused.message) + delivered
+        delivered.clear()
+        provider.stream {
+            text("understood")
+            finish()
+        }
+        val finished = runToEnd(request(messages = newHistory, tools = tools).copy(continueLast = false), pauseForInput).finished()
+        assertEquals(AgentFinishReason.Completed, finished.reason)
+        assertEquals(2, provider.requests.size)
+        assertEquals(newHistory.map { it.id }, provider.requests[1].messages.map { it.id })
+        assertEquals(2, provider.requests[1].messages[1].getTools().size)
+        assertEquals(2, executed)
+        assertTrue(finished.message.id != paused.message.id)
+    }
+
+    @Test
     fun `step limit ends the run after the last request's tools are executed`() = runTest {
         provider.stream {
             toolCall("call-1", "search")

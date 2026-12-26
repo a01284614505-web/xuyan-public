@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tool_archive_title">本機工具資料庫</string>
+    <string name="tool_archive_explanation">超長工具原文壓縮儲存，透過 ID 分頁讀取，不重新連網。達到容量上限後優先淘汰最近最少存取的原文，對話中的摘要和來源仍保留。</string>
+    <string name="tool_archive_usage">已使用：%1$s MiB / %2$d MiB</string>
+    <string name="tool_archive_custom_limit">自訂容量（8–512 MiB）</string>
+    <string name="tool_archive_refresh">重新整理</string>
+    <string name="tool_archive_clear">清除原文</string>
+    <string name="tool_archive_clear_confirm">清除已封存的工具和搜尋原文？聊天歷史、摘要及其他應用程式資料不受影響。過期資料不會自動重新查詢。</string>
+</resources>

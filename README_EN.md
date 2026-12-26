@@ -8,18 +8,28 @@ Xuyan is an independent native Android AI chat client for everyday companionship
 
 ## Download
 
-**First public release: 3.3.1 (204).** Download the original verified signed APKs and checksum file from [the 204 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability). Earlier versions are retained as release notes only.
+**Current release: 3.3.1 (205).** Download the verified signed APKs and checksum file from [the 205 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability). The 204 release is also available. **205 is distributed only through GitHub direct download links, without mirrors; downloads may fail if GitHub or its asset hosts are unreachable.**
 
 - Android 8.0 (API 26) or later. App name: 续演; package: `app.xuyan.rpplay1`.
-- Choose ARM64 for most phones; Universal, if available, includes ARM64 and x86_64 (not 32-bit ARM).
+- Choose ARM64 for most phones; Universal includes ARM64 and x86_64 (not 32-bit ARM).
 - Export a local backup before upgrading, and install over the existing RP Play app without uninstalling it. Different packages of earlier Xuyan or upstream RikkaHub do not automatically migrate. Verify the APK using the published SHA256SUMS.
 
 | Version | Highlights | Download / notes |
 | --- | --- | --- |
+| 3.3.1 (205) · 2026-12-26 | Persistent tool archive, deferred attachments, measured budget, realtime interruptions, rolling summaries, RP styling, glass UI, GitHub device sign-in | [Notes](docs/release-notes/205.md) · [APK download](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) |
 | 3.3.1 (204) · 2026-12-25 | Bounded search, one-request approvals, live text/returned reasoning summaries, dedicated companion, experimental persistent reasoning and GPT-Live | [Notes](docs/release-notes/204.md)  · [APK download](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability) |
 | 3.3.1 (203) · 2026-12-24 | Realtime messaging, per-assistant bubbles, notebook caching, bounded TavernHelper/MVU, refreshed glass and RP UI | [Notes](docs/release-notes/203.md) (historical; APK not migrated) |
 | 3.3.1 (202), Dec 23, 2026 | Operit chat import patch | [Notes](docs/release-notes/202.md) (historical; APK not migrated) |
 | 3.3.1 (201), Dec 23, 2026 | Proactive companionship, draft recovery, history cleanup, GitHub plugin and creative mode | [Notes](docs/release-notes/201.md) (historical; APK not migrated) |
+
+## 205: A more natural and controlled conversation
+
+- Persistent, bounded tool results with local paged retrieval.
+- Last measured context usage, optional strict approvals, and global approval routing.
+- Immediate tool-boundary interruptions, rolling public summaries, RP styling and glass UI.
+- Device-code authorization before repository selection; public release updates.
+
+[Full bilingual release notes](docs/release-notes/205.md)
 
 ## 204: Better conversation, safer requests
 
@@ -41,7 +51,7 @@ Xuyan is an independent native Android AI chat client for everyday companionship
 - **Bounded TavernHelper scripting and native MVU in 203.** Local script JSON and selected standalone third-party JS/ZIP can be inspected, with explicit enablement per RP chat. Synchronous events, bounded state, read-only messages and native buttons are supported. Static MVU initial variables and selected-tail updates are replayed per branch. Browser DOM, remote imports, Node servers, arbitrary asynchronous code, full Zod/EJS, and many third-party extensions are **not** supported.
 - **Notebook cache and draft recovery.** Workspace-scoped cached Markdown with background synchronization and conflict-aware edits; existing cached notes can retain offline drafts. Local message drafts survive process exits. Completed tool/search history can be cleaned separately.
 - **Extensions.** A read-only GitHub connector with scoped access; manual PAT support and browser Device Flow with the 204 project-app installation verification; authorizations remain scoped. Opt-in creative mode for a private agent workspace and bounded local Skills/plugins, not arbitrary filesystem or network authority.
-- **Own releases.** Xuyan uses its own update integration rather than upstream releases. 204 is the unchanged signed binary, so configure the public repository `a01284614505-web/xuyan-public` without a token in Settings → About → Xuyan app updates. Private source authorization remains a separate option. While the app process is running, optional periodic checks can recommend newer releases. Downloads retain digest, package identity and signing verification. Remote push, background wakeups and mirrors remain future integration work.
+- **Own releases.** Xuyan uses its own update integration rather than upstream releases. 205 defaults to the public release source when no preference was saved. For 204 or manually configured sources, select the public repository `a01284614505-web/xuyan-public` without a token in Settings → About → Xuyan app updates. Private source authorization remains a separate option. While the app process is running, optional periodic checks can recommend newer releases. Downloads retain digest, package identity and signing verification. Remote push, background wakeups and mirrors remain future integration work.
 
 ## What is different from upstream RikkaHub?
 
@@ -81,6 +91,6 @@ Release verification additionally includes all 14 JVM modules, schema migration 
 
 Xuyan is an independent fork/development of [RikkaHub (rikkahub/rikkahub)](https://github.com/rikkahub/rikkahub), under [GNU AGPL v3.0](LICENSE). Original upstream resources and work belong to their respective authors. See the repository's component notices and licenses. The Tavern and MVU documents reference the compatible interfaces; no third-party example plugin is bundled.
 
-See [NOTICE](NOTICE.md) for modification dates, upstream and third-party attribution, and the corresponding source. See [source provenance](docs/public-source-provenance.md) for historical and 204 candidate source readiness. Future publicly distributed APKs must be paired with their actual corresponding source. The software is provided subject to the license's warranty disclaimer.
+See [NOTICE](NOTICE.md) for modification dates, upstream and third-party attribution, and the corresponding source. See [source provenance](docs/public-source-provenance.md) for public source provenance; see [205 corresponding source](third_party/CORRESPONDING-SOURCE-205.md) and [204 corresponding source](third_party/CORRESPONDING-SOURCE-204.md). The software is provided subject to the license's warranty disclaimer.
 
 Please report Xuyan-specific issues in this repository, not upstream RikkaHub. Include the version, device/OS, reproduction steps and sanitized logs. Never post chat histories, API keys, tokens, full backups or other private data. See [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md).

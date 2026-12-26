@@ -37,7 +37,7 @@ internal suspend fun assembleRpRequest(
 ): RpAssembler.Result =
     withContext(Dispatchers.Default) {
         val ext = config.extensions
-        val rules = ext.rules.filter { it.enabled && it.request && !it.choiceTemplate }
+        val rules = ext.rules.filter { it.enabled && it.request && !it.choiceTemplate && !it.staticHtml }
         if (!config.enabled || !ext.rulesEnabled || rules.none { it.extendedRequest || it.worldInfo }) {
             return@withContext RpAssembler.assemble(config, history, mvuHistory)
         }

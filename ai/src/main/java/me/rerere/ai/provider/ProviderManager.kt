@@ -18,6 +18,7 @@ class ProviderManager(
     accountCredentials: AccountCredentialProvider,
     private val requestBudget: () -> RequestBudget = { RequestBudget() },
     private val budgetDecision: (suspend (RequestBudgetPrompt) -> RequestBudgetDecision)? = null,
+    private val budgetObservation: ((BudgetObservation) -> Unit)? = null,
 ) {
     // 存储已注册的Provider实例
     private val providers = mutableMapOf<String, Provider<*>>()
@@ -72,6 +73,7 @@ class ProviderManager(
             is ProviderSetting.ChatGPT -> rawProvider("chatgpt")
             is ProviderSetting.Grok -> rawProvider("grok")
         } as Provider<T>
-        return BudgetGuardProvider(raw, if (interactiveBudget) budgetDecision else null, requestBudget)
+        return BudgetGuardProvider(raw, if (interactiveBudget) budgetDecision else null,
+            if (interactiveBudget) budgetObservation else null, requestBudget)
     }
 }

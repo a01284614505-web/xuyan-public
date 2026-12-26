@@ -300,59 +300,6 @@ fun SettingPreferencesNetworkPage(vm: SettingVM = koinViewModel()) {
                 }
             }
             item {
-                CardGroup(title = { Text(stringResource(R.string.request_budget_title)) }) {
-                    formItem {
-                        Text(stringResource(R.string.request_budget_limit))
-                        OutlinedNumberInput(
-                            value = settings.networkSetting.maxEstimatedInputTokens,
-                            onValueChange = { value ->
-                                vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(
-                                    maxEstimatedInputTokens = value.coerceAtLeast(0))) }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(16_000, 32_000, 128_000).forEach { value ->
-                                TextButton(onClick = { vm.updateSettings {
-                                    it.copy(networkSetting = it.networkSetting.copy(maxEstimatedInputTokens = value))
-                                }}) { Text("${value / 1000}K") }
-                            }
-                        }
-                        Text(stringResource(R.string.request_budget_explanation))
-                    }
-                    formItem {
-                        Text(stringResource(R.string.request_budget_search_count))
-                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(3, 5, 10).forEach { count ->
-                                val chosen = settings.networkSetting.searchContextResultCount == count && settings.searchCommonOptions.resultSize == count
-                                FilledTonalButton(
-                                    enabled = !chosen,
-                                    onClick = {
-                                        vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(
-                                            searchContextResultCount = count),
-                                            searchCommonOptions = it.searchCommonOptions.copy(resultSize = count)) }
-                                    },
-                                ) { Text(count.toString()) }
-                            }
-                        }
-                        Text(stringResource(R.string.request_budget_search_characters))
-                        OutlinedNumberInput(
-                            value = settings.networkSetting.initialSearchCharacters,
-                            onValueChange = { value -> vm.updateSettings { it.copy(networkSetting =
-                                it.networkSetting.copy(initialSearchCharacters = value.coerceIn(100, 10_000))) } },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(1000, 3000).forEach { value ->
-                                TextButton(onClick = { vm.updateSettings { it.copy(networkSetting =
-                                    it.networkSetting.copy(initialSearchCharacters = value)) } }) { Text(value.toString()) }
-                            }
-                        }
-                        Text(stringResource(R.string.request_budget_search_explanation))
-                    }
-                }
-            }
-            item {
                 CardGroup(
                     title = {
                         Text(stringResource(R.string.setting_page_preferences_network_user_agent))

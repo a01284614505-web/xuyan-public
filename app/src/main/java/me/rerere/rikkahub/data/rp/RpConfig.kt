@@ -13,6 +13,10 @@ data class RpConfig(
     val openingIndex: Int = 0,
     val world: RpWorld? = null,
     val extensions: RpExtensions = RpExtensions(),
+    // null inherits global limit, zero disables budget prompts, positive sets a per-story limit.
+    val requestBudgetOverride: Int? = null,
+    // null inherits global strict/warning mode; false warns, true requests approval.
+    val requestBudgetStrictOverride: Boolean? = null,
 )
 
 @Serializable

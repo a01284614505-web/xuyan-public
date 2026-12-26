@@ -112,6 +112,8 @@ data class NetworkSetting(
     val maxEstimatedInputTokens: Int = 96_000,
     val searchContextResultCount: Int = 5,
     val initialSearchCharacters: Int = 1000,
+    val budgetApprovalTimeoutSeconds: Int = 0,
+    val budgetStrictApproval: Boolean = false,
 )
 
 @Serializable

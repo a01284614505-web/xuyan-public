@@ -42,7 +42,7 @@ android {
         manifestPlaceholders["productApplicationLabel"] = if (isRpPlay) "@string/rpplay_application_label" else "@string/xuyan_application_label"
         minSdk = 26
         targetSdk = 37
-        versionCode = if (isRpPlay) 204 else 198
+        versionCode = if (isRpPlay) 205 else 198
         versionName = "3.3.1"
 
         buildConfigField("boolean", "UPSTREAM_UPDATES_ENABLED", "false")
@@ -232,6 +232,7 @@ configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configu
 
 dependencies {
     implementation("com.google.re2j:re2j:1.8")
+    implementation(libs.jsoup)
     implementation(libs.quickjs)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

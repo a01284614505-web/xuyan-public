@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
 private val ListMarkerRegex = Regex("^ {0,3}([-*+]|\\d{1,9}[.)])\\s")
+private val DetailsTagRegex = Regex("(?i)</?details\\b[^>]*>")
 private val FenceRegex = Regex("^ {0,3}(`{3,}|~{3,})")
 
 /**
@@ -15,6 +16,14 @@ fun splitMarkdownParagraphs(text: String): List<String> {
     // 当前所在代码块的围栏，比如 ``` 或 ~~~~
     var fence: String? = null
     var mathEnd: String? = null
+    var detailsDepth = 0
+
+    fun trackDetails(line: String) {
+        DetailsTagRegex.findAll(line).forEach { tag ->
+            if (tag.value.startsWith("</")) detailsDepth = (detailsDepth - 1).coerceAtLeast(0)
+            else if (!tag.value.endsWith("/>")) detailsDepth++
+        }
+    }
 
     for (line in text.lines()) {
         val trimmed = line.trim()
@@ -27,6 +36,15 @@ fun splitMarkdownParagraphs(text: String): List<String> {
                 if (trimmed == mathEnd) mathEnd = null
             }
 
+            detailsDepth > 0 -> {
+                FenceRegex.find(line)?.let { fence = it.groupValues[1] }
+                when (trimmed) {
+                    "$$" -> mathEnd = "$$"
+                    "\\[" -> mathEnd = "\\]"
+                }
+                if (fence == null && mathEnd == null) trackDetails(line)
+            }
+
             trimmed.isEmpty() -> {
                 current = null
                 continue
@@ -34,6 +52,7 @@ fun splitMarkdownParagraphs(text: String): List<String> {
 
             else -> {
                 FenceRegex.find(line)?.let { fence = it.groupValues[1] }
+                if (fence == null && trimmed.startsWith("<details", ignoreCase = true)) trackDetails(line)
                 when (trimmed) {
                     "$$" -> mathEnd = "$$"
                     "\\[" -> mathEnd = "\\]"

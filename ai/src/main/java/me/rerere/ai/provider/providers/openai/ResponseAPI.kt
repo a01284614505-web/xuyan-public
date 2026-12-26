@@ -92,7 +92,7 @@ internal class ResponsesEndpoint(
 class ResponseAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette = KeyRoulette.default(),
-    private val logPayloads: Boolean = true,
+    private val logPayloads: Boolean = false,
 ) : OpenAIImpl {
     override suspend fun generateText(
         providerSetting: ProviderSetting.OpenAI,
@@ -192,7 +192,7 @@ class ResponseAPI(
                 type: String?,
                 data: String
             ) {
-                Log.d(TAG, "onEvent: $id/$type $data")
+                if (logPayloads) Log.d(TAG, "onEvent: $id/$type $data")
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                     sendChunks(result.chunks)
@@ -205,20 +205,19 @@ class ResponseAPI(
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 var exception = t
 
-                t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.javaClass?.name} ${t?.message} / $response")
+                Log.w(TAG, "onFailure: ${t?.javaClass?.simpleName}, HTTP ${response?.code}")
+                if (logPayloads) t?.printStackTrace()
 
                 val bodyRaw = response?.body?.stringSafe()
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        println(bodyElement)
                         exception = bodyElement.parseErrorDetail()
-                        Log.i(TAG, "onFailure: $exception")
+                        if (logPayloads) Log.i(TAG, "onFailure: $exception")
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
-                    e.printStackTrace()
+                    Log.w(TAG, "onFailure: failed to parse response (${e.javaClass.simpleName})")
+                    if (logPayloads) e.printStackTrace()
                 } finally {
                     close(exception)
                 }
@@ -236,7 +235,6 @@ class ResponseAPI(
         val eventSource = eventClient.newEventSource(request, listener)
 
         awaitClose {
-            println("[awaitClose] 关闭eventSource ")
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -352,6 +350,15 @@ class ResponseAPI(
     internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
         messages
             .map { it.withoutPersistentRunTransport() }
+            .map { message ->
+                // Orphaned public summaries remain in saved UI history only.
+                // A compatible gateway may never supply a real reasoning item ID.
+                if (message.parts.none { it is UIMessagePart.Reasoning &&
+                        it.metadata?.get(LOCAL_UNBOUND_SUMMARY) == JsonPrimitive(true) }) message
+                else message.copy(parts = message.parts.filterNot {
+                    it is UIMessagePart.Reasoning && it.metadata?.get(LOCAL_UNBOUND_SUMMARY) == JsonPrimitive(true)
+                })
+            }
             .filter { message ->
                 message.role != MessageRole.SYSTEM && (
                     message.isValidToUpload() || message.parts.any { part ->
@@ -598,7 +605,6 @@ class ResponseAPI(
     }
 
     internal fun parseResponseOutput(jsonObject: JsonObject): TextGenerationResult {
-        println(jsonObject)
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
         val parts = arrayListOf<UIMessagePart>()
 
@@ -607,8 +613,13 @@ class ResponseAPI(
             val type = output["type"]?.jsonPrimitive?.content ?: error("output type not found")
             when (type) {
                 "reasoning" -> {
-                    val reasoningMetadata = OpenAIReasoningMetadata(
-                        reasoningId = output["id"]?.jsonPrimitive?.contentOrNull,
+                    val reasoningId = output["id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
+                    // A reasoning item with no provider identity cannot safely be
+                    // reconstructed for upload. Keep only its genuine public text.
+                    val reasoningMetadata = if (reasoningId == null) buildJsonObject {
+                        put(LOCAL_UNBOUND_SUMMARY, true)
+                    } else OpenAIReasoningMetadata(
+                        reasoningId = reasoningId,
                         encryptedContent = output["encrypted_content"]?.jsonPrimitive?.contentOrNull,
                     ).toMetadata()
                     val reasoningPartStart = parts.size
@@ -629,7 +640,7 @@ class ResponseAPI(
                             }
                         }
                     }
-                    output["content"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { part ->
+                    if (reasoningId != null) output["content"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { part ->
                         if (part["type"]?.jsonPrimitive?.contentOrNull == "reasoning_text") {
                             parts.add(
                                 UIMessagePart.Reasoning(
@@ -642,7 +653,7 @@ class ResponseAPI(
                             )
                         }
                     }
-                    if (parts.size == reasoningPartStart) {
+                    if (parts.size == reasoningPartStart && reasoningId != null) {
                         parts.add(
                             UIMessagePart.Reasoning(
                                 reasoning = "",

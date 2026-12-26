@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.ui.pages.setting
 
 import android.os.Build
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.TextButton
+import me.rerere.ui.components.OutlinedNumberInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -80,6 +83,72 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
+                CardGroup(title = { Text(stringResource(R.string.request_budget_title)) }) {
+                    formItem {
+                        Text(stringResource(R.string.request_budget_limit))
+                        OutlinedNumberInput(
+                            value = settings.networkSetting.maxEstimatedInputTokens,
+                            onValueChange = { value ->
+                                vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(
+                                    maxEstimatedInputTokens = value.coerceAtLeast(0))) }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(16_000, 32_000, 128_000).forEach { value ->
+                                TextButton(onClick = { vm.updateSettings {
+                                    it.copy(networkSetting = it.networkSetting.copy(maxEstimatedInputTokens = value))
+                                }}) { Text("${value / 1000}K") }
+                            }
+                        }
+                        Text(stringResource(R.string.request_budget_explanation))
+                        TextButton(onClick = { vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(maxEstimatedInputTokens = 0)) } }) { Text("关闭预算提醒") }
+                    }
+                    switchItem(
+                        checked = settings.networkSetting.budgetStrictApproval,
+                        onCheckedChange = { enabled -> vm.updateSettings {
+                            it.copy(networkSetting = it.networkSetting.copy(budgetStrictApproval = enabled))
+                        } },
+                        headlineContent = { Text(stringResource(R.string.request_budget_strict_title)) },
+                        supportingContent = { Text(stringResource(R.string.request_budget_strict_description)) },
+                    )
+                    switchItem(checked = settings.networkSetting.budgetApprovalTimeoutSeconds > 0, onCheckedChange = { enabled -> vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(budgetApprovalTimeoutSeconds = if (enabled) 120 else 0)) } }, headlineContent = { Text("预算审批自动过期") }, supportingContent = { Text("关闭后保持等待；切换对话或暂离应用不会取消，停止任务或删除会话仍取消。") })
+                    formItem {
+                        if (settings.networkSetting.budgetApprovalTimeoutSeconds > 0) OutlinedNumberInput(value = settings.networkSetting.budgetApprovalTimeoutSeconds, onValueChange = { value -> vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(budgetApprovalTimeoutSeconds = value.coerceIn(1, 3600))) } }, modifier = Modifier.fillMaxWidth())
+                    }
+                    formItem {
+                        Text(stringResource(R.string.request_budget_search_count))
+                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(3, 5, 10).forEach { count ->
+                                val chosen = settings.networkSetting.searchContextResultCount == count && settings.searchCommonOptions.resultSize == count
+                                FilledTonalButton(
+                                    enabled = !chosen,
+                                    onClick = {
+                                        vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(
+                                            searchContextResultCount = count),
+                                            searchCommonOptions = it.searchCommonOptions.copy(resultSize = count)) }
+                                    },
+                                ) { Text(count.toString()) }
+                            }
+                        }
+                        Text(stringResource(R.string.request_budget_search_characters))
+                        OutlinedNumberInput(
+                            value = settings.networkSetting.initialSearchCharacters,
+                            onValueChange = { value -> vm.updateSettings { it.copy(networkSetting =
+                                it.networkSetting.copy(initialSearchCharacters = value.coerceIn(100, 10_000))) } },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1000, 3000).forEach { value ->
+                                TextButton(onClick = { vm.updateSettings { it.copy(networkSetting =
+                                    it.networkSetting.copy(initialSearchCharacters = value)) } }) { Text(value.toString()) }
+                            }
+                        }
+                        Text(stringResource(R.string.request_budget_search_explanation))
+                    }
+                }
+            }
+            item {
                 var createNewConversationOnStart by rememberSharedPreferenceBoolean(
                     "create_new_conversation_on_start",
                     true
@@ -99,6 +168,8 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                     )
                 }
             }
+
+            item { ToolArchiveSettingsCard() }
 
             item {
                 CardGroup {

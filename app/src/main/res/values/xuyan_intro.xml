@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xuyan_intro_title">Welcome to Xuyan RP Play</string>
+    <string name="xuyan_intro_attribution">Xuyan is an independently developed fork of RikkaHub, not an official RikkaHub release. It adds the following features to the original Android client:</string>
+    <string name="xuyan_intro_chat_title">A conversation that can continue</string>
+    <string name="xuyan_intro_chat_body">Choose your models and assistants, keep local drafts, branch chats, and opt into continuous replies or real-time text conversation.</string>
+    <string name="xuyan_intro_rp_title">Roleplay and writing</string>
+    <string name="xuyan_intro_rp_body">Import character cards and compatible SillyTavern presets, choose openings and configure the isolated story experience. Only supported script and styling formats are available.</string>
+    <string name="xuyan_intro_companion_title">Your own companion</string>
+    <string name="xuyan_intro_companion_body">Enable an independent companion assistant if desired. You choose its models, memory permissions and interruption settings. Proactive contact is optional.</string>
+    <string name="xuyan_intro_update_title">Independent updates</string>
+    <string name="xuyan_intro_update_body">Xuyan updates come from a01284614505-web/xuyan-public. The public source needs no GitHub token; APK checks still apply. Update choices can be changed in Settings → About.</string>
+    <string name="xuyan_intro_reopen_hint">This introduction can be reopened in Settings → About.</string>
+    <string name="xuyan_intro_done">Got it</string>
+    <string name="xuyan_intro_skip">Skip</string>
+</resources>

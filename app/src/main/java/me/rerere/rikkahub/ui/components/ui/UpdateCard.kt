@@ -36,7 +36,8 @@ import me.rerere.rikkahub.ui.pages.chat.ChatVM
 import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.utils.UpdateInfo
-import me.rerere.rikkahub.utils.XUYAN_REPOSITORY
+import me.rerere.rikkahub.utils.UpdateDownload
+import me.rerere.rikkahub.utils.XUYAN_PUBLIC_REPOSITORY
 import me.rerere.rikkahub.utils.normalizePublicUpdateRepository
 import me.rerere.rikkahub.utils.openUrl
 import org.koin.compose.koinInject
@@ -75,7 +76,7 @@ fun UpdateSettingsSection(checker: UpdateChecker = koinInject()) {
     val state by checker.updateState.collectAsStateWithLifecycle()
     var editToken by remember { mutableStateOf(false) }
     var editPublic by remember { mutableStateOf(false) }
-    var publicSource by remember { mutableStateOf(XUYAN_REPOSITORY) }
+    var publicSource by remember { mutableStateOf(XUYAN_PUBLIC_REPOSITORY) }
     var token by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var details by remember(config.revision) { mutableStateOf<UpdateInfo?>(null) }
@@ -86,10 +87,10 @@ fun UpdateSettingsSection(checker: UpdateChecker = koinInject()) {
             Text(when {
                 config.publicRepository != null && config.authorized -> "公开 Release（匿名读取，无 Token；不代表已联网成功）"
                 config.authorized -> "已保存私有更新专用 Token（不代表已联网成功）"
-                else -> "未启用；公开仓库后可无需 Token 检查更新。"
+                else -> "未启用；可选择公开更新源，无需 Token 检查更新。"
             })
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { publicSource = config.publicRepository ?: XUYAN_REPOSITORY; error = null; editPublic = true }) {
+                TextButton(onClick = { publicSource = config.publicRepository ?: XUYAN_PUBLIC_REPOSITORY; error = null; editPublic = true }) {
                     Text("公开更新源")
                 }
                 TextButton(onClick = { token = ""; error = null; editToken = true }) {
@@ -100,7 +101,7 @@ fun UpdateSettingsSection(checker: UpdateChecker = koinInject()) {
                     details = null
                 }) { Text("断开") }
             }
-            TextButton(onClick = { context.openUrl(config.releasePage) }) { Text("Release 页面") }
+            TextButton(onClick = { context.openUrl(if (config.authorized || config.publicRepository != null) config.releasePage else "https://github.com/$XUYAN_PUBLIC_REPOSITORY/releases") }) { Text("Release 页面") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("自动检查并推荐更新", Modifier.weight(1f))
                 Switch(config.automatic, checker::setAutomatic, enabled = config.authorized)
@@ -175,7 +176,7 @@ private fun UpdateDetails(checker: UpdateChecker, info: UpdateInfo, dismiss: () 
     val scope = rememberCoroutineScope()
     val config by checker.preferences.collectAsStateWithLifecycle()
     var busy by remember(info.tag, config.revision) { mutableStateOf(false) }
-    var file by remember(info.tag, config.revision) { mutableStateOf<File?>(null) }
+    var verified by remember(info.tag, config.revision) { mutableStateOf<Pair<File, UpdateDownload>?>(null) }
     var status by remember(info.tag, config.revision) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
@@ -190,10 +191,10 @@ private fun UpdateDetails(checker: UpdateChecker, info: UpdateInfo, dismiss: () 
                     TextButton(enabled = config.authorized && config.repository == info.sourceRepository && !busy, onClick = {
                         scope.launch {
                             busy = true
-                            file = null
-                            status = "正在下载并检查 SHA-256、包名、版本及签名…"
+                            verified = null
+                            status = "正在下载并检查 SHA-256、架构、包名、版本及签名…"
                             try {
-                                file = checker.downloadVerified(info, download)
+                                verified = checker.downloadVerified(info, download) to download
                                 status = "校验通过。备份聊天记录后可打开系统安装器。"
                             } catch (e: CancellationException) {
                                 throw e
@@ -207,12 +208,15 @@ private fun UpdateDetails(checker: UpdateChecker, info: UpdateInfo, dismiss: () 
             }
         },
         confirmButton = {
-            TextButton(enabled = file != null && config.authorized && config.repository == info.sourceRepository && !busy, onClick = {
-                val verified = file ?: return@TextButton
+            TextButton(enabled = verified != null && config.authorized && config.repository == info.sourceRepository && !busy, onClick = {
+                val current = verified ?: return@TextButton
                 scope.launch {
-                    try { checker.openVerifiedInstaller(context, verified, info.versionCode, info.sourceRepository) }
+                    busy = true
+                    try { checker.openVerifiedInstaller(context, current.first, info, current.second) }
                     catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { status = "无法打开安装器。请核对系统的安装未知应用权限；也可在 Release 页面查看。" }
+                    catch (_: Exception) {
+                        status = "无法打开安装器或安装包二次校验未通过。请检查安装未知应用权限，必要时重新下载。"
+                    } finally { busy = false }
                 }
             }) { Text("打开安装器") }
         },

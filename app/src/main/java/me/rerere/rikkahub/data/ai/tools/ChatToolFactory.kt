@@ -2,17 +2,25 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import me.rerere.rikkahub.service.background.BackgroundTasks
 import me.rerere.ai.core.Tool
+import me.rerere.ai.core.InputSchema
+import me.rerere.ai.provider.ToolResultArchive
+import me.rerere.ai.provider.archiveToolOutput
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemorySource
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -27,11 +35,9 @@ import java.io.File
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatToolFactory"
-private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
-private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
 
-// Keep the full local JSON for citations and history; provider-bound RequestBudget limits only its copy.
-private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web", "scrape_web", "read_search_result")
+// Search and local paging already use a structured bounded provider-facing result.
+private val ARCHIVE_MANAGED_TOOLS = setOf("search_web", "scrape_web", "read_search_result", "read_tool_result")
 
 internal fun shouldUseExternalWebSearch(assistant: Assistant, model: Model): Boolean {
     return assistant.enableWebSearch && BuiltInTools.Search !in model.tools
@@ -69,6 +75,7 @@ class ChatToolFactory internal constructor(
         val draftConversation = if (backgroundState.enabled && !backgroundState.storageError) {
             conversationRepository.getConversationById(conversationId)
         } else null
+        val archive = ToolArchivePreferences.forConversation(context, conversationId, assistant.id)
         val tools = buildList {
             if (draftConversation != null) {
                 add(backgroundDraftTool(background, conversationId.toString(), draftConversation.createAt.toEpochMilli().toString(),
@@ -94,6 +101,7 @@ class ChatToolFactory internal constructor(
                     settings,
                     cache = me.rerere.ai.provider.SearchResultCache(
                         File(context.noBackupFilesDir, "search-result-pages"), conversationId, assistant.id),
+                    archive = archive,
                     history = {
                         conversationRepository.getConversationById(conversationId)
                             ?.takeIf { it.assistantId == assistant.id }?.currentMessages.orEmpty()
@@ -144,42 +152,39 @@ class ChatToolFactory internal constructor(
                 )
             }
         }
-        // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回。
-        // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到
-        val canReadToolOutputs = workspaceTools.isNotEmpty() &&
-            assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs == true
-        return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
-    }
-
-    private fun withOutputTruncation(tool: Tool): Tool {
-        if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION || tool.name.startsWith("memory_")) return tool
-        val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it)) })
-    }
-
-    private fun truncateOutput(output: List<UIMessagePart>): List<UIMessagePart> {
-        val textParts = output.filterIsInstance<UIMessagePart.Text>()
-        val totalChars = textParts.sumOf { it.text.length }
-        if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
-
-        val fileName = "${Uuid.random()}.txt"
-        Log.i(TAG, "truncateOutput: saving $totalChars chars to $fileName")
-        val fullText = textParts.joinToString("\n") { it.text }
-        val outputDir = File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
-        File(outputDir, fileName).writeText(fullText)
-
-        return listOf(
-            UIMessagePart.Text(
-                buildString {
-                    appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
-                    appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
-                    appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
-                    appendLine()
-                    append(fullText.take(TOOL_OUTPUT_PREVIEW_CHARS))
-                }
-            )
-        ) + output.filter { it !is UIMessagePart.Text }
+        // This reader is client-scoped and works without Linux/remote shell or a search provider.
+        // No model-controlled file paths, conversations or assistant identifiers.
+        // Persistent reasoning's single-call protocol explicitly disallows client tools.
+        // Archived results alone must not make an otherwise tool-free run fail validation.
+        if (tools.isEmpty() && (model.persistentReasoning || !withContext(Dispatchers.IO) { archive.hasSources() })) return tools
+        return tools.map { tool ->
+            if (tool.name in ARCHIVE_MANAGED_TOOLS) tool
+            else {
+                val execute = tool.execute
+                tool.copy(execute = { input ->
+                    val output = execute(input)
+                    withContext(Dispatchers.IO) { archiveToolOutput(output, tool.name, archive) }
+                })
+            }
+        } + Tool(
+            name = "read_tool_result",
+            description = "Read a stored client tool result by the exact arc_ result ID in this conversation. Offset is in Unicode characters; use nextOffset to continue. No new tool execution or network fetch. If unavailable, report that the original has expired and use the retained preview instead.",
+            parameters = {
+                InputSchema.Obj(properties = buildJsonObject {
+                    put("id", buildJsonObject { put("type", "string") })
+                    put("offset", buildJsonObject { put("type", "integer"); put("minimum", 0) })
+                    put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 3000) })
+                }, required = listOf("id"))
+            },
+            execute = { input ->
+                val args = input.jsonObject
+                val id = args["id"]?.jsonPrimitive?.content.orEmpty()
+                val offset = args["offset"]?.jsonPrimitive?.intOrNull ?: 0
+                val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: 1000
+                val page = withContext(Dispatchers.IO) { archive.read(id, offset, limit) }
+                listOf(UIMessagePart.Text(ToolResultArchive.pageJson(id, page).toString()))
+            }
+        )
     }
 
     private suspend fun createWorkspaceToolsIfReady(

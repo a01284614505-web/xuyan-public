@@ -96,25 +96,32 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item("presets") {
-                val choice = when {
-                    colorMode == ColorMode.DARK -> "深色"
-                    reading.glass -> "玻璃"
-                    reading.active -> "书页"
-                    else -> ""
+                CardGroup {
+                    formItem(headlineContent = { Text("界面布局") }) {
+                        ConnectedChoiceButtons(
+                            options = listOf("书页", "玻璃"),
+                            selected = if (reading.glass) "玻璃" else if (reading.active) "书页" else "",
+                            onSelect = { selected ->
+                                val themeId = if (selected == "玻璃") GLASS_THEME_ID else BOOK_THEME_ID
+                                vm.updateSettings { it.copy(themeId = themeId, dynamicColor = false) }
+                            },
+                        ) { name, selected -> ConnectedChoiceLabel(text = name, selected = selected) }
+                    }
+                    formItem(headlineContent = { Text("明暗外观") }) {
+                        ConnectedChoiceButtons(
+                            options = ColorMode.entries,
+                            selected = colorMode,
+                            onSelect = { selected -> colorMode = selected },
+                        ) { mode, selected -> ConnectedChoiceLabel(
+                            text = when (mode) {
+                                ColorMode.SYSTEM -> "跟随系统"
+                                ColorMode.LIGHT -> "浅色"
+                                ColorMode.DARK -> "深色"
+                            },
+                            selected = selected,
+                        ) }
+                    }
                 }
-                ConnectedChoiceButtons(
-                    options = listOf("书页", "玻璃", "深色"),
-                    selected = choice,
-                    onSelect = { selected ->
-                        if (selected == "深色") {
-                            colorMode = ColorMode.DARK
-                        } else {
-                            colorMode = ColorMode.LIGHT
-                            val themeId = if (selected == "玻璃") GLASS_THEME_ID else BOOK_THEME_ID
-                            vm.updateSettings { it.copy(themeId = themeId, dynamicColor = false) }
-                        }
-                    },
-                ) { name, selected -> ConnectedChoiceLabel(text = name, selected = selected) }
             }
             item("preview") {
                 Surface(
@@ -172,11 +179,6 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
             }
             item {
                 CardGroup {
-                    switchItem(
-                        checked = colorMode == ColorMode.SYSTEM,
-                        onCheckedChange = { colorMode = if (it) ColorMode.SYSTEM else ColorMode.LIGHT },
-                        headlineContent = { Text(stringResource(R.string.setting_page_color_mode_system)) },
-                    )
                     switchItem(
                         checked = settings.dynamicColor,
                         onCheckedChange = { vm.updateSettings { latest -> latest.copy(dynamicColor = it) } },

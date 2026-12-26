@@ -54,6 +54,8 @@ import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import me.rerere.rikkahub.ui.components.ui.UpdateSettingsSection
+import me.rerere.rikkahub.ui.components.ui.XuyanIntroDialog
+import me.rerere.rikkahub.utils.XUYAN_PUBLIC_REPOSITORY
 import me.rerere.rikkahub.ui.components.ui.drawAppLogo
 import me.rerere.rikkahub.ui.components.ui.logoMorphShape
 import me.rerere.rikkahub.ui.components.ui.rememberAppLogoLayers
@@ -69,6 +71,7 @@ fun SettingAboutPage() {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val context = LocalContext.current
     val navController = LocalNavController.current
+    var showXuyanIntro by remember { mutableStateOf(false) }
     val soundOptions = remember { listOf(R.raw.bingbingbing, R.raw.gangguan) }
     val soundEffectPlayer = remember(context) { SoundEffectPlayer(context) }
     DisposableEffect(soundEffectPlayer) {
@@ -200,6 +203,17 @@ fun SettingAboutPage() {
                     }
                 }
 
+                if (BuildConfig.XUYAN_UPDATES_ENABLED) item {
+                    CardGroup {
+                        item(
+                            onClick = { showXuyanIntro = true },
+                            leadingContent = { CardGroupIcon(HugeIcons.File02) },
+                            headlineContent = { Text(stringResource(R.string.xuyan_intro_title)) },
+                            supportingContent = { Text(stringResource(R.string.xuyan_intro_reopen_hint)) },
+                        )
+                    }
+                }
+
                 if (BuildConfig.XUYAN_UPDATES_ENABLED && !BuildConfig.IS_PLAY_STORE) item {
                     UpdateSettingsSection()
                 }
@@ -215,9 +229,9 @@ fun SettingAboutPage() {
                             headlineContent = { Text(stringResource(R.string.about_page_website)) },
                         )
                         item(
-                            onClick = { context.openUrl(if (BuildConfig.XUYAN_UPDATES_ENABLED) "https://github.com/a01284614505-web/xuyan" else "https://github.com/rikkahub/rikkahub") },
+                            onClick = { context.openUrl(if (BuildConfig.XUYAN_UPDATES_ENABLED) "https://github.com/$XUYAN_PUBLIC_REPOSITORY" else "https://github.com/rikkahub/rikkahub") },
                             leadingContent = { CardGroupIcon(HugeIcons.Github, containerColor = containerColor, contentColor = contentColor) },
-                            supportingContent = { Text(if (BuildConfig.XUYAN_UPDATES_ENABLED) "https://github.com/a01284614505-web/xuyan" else "https://github.com/rikkahub/rikkahub") },
+                            supportingContent = { Text(if (BuildConfig.XUYAN_UPDATES_ENABLED) "https://github.com/$XUYAN_PUBLIC_REPOSITORY" else "https://github.com/rikkahub/rikkahub") },
                             headlineContent = { Text(stringResource(R.string.about_page_github)) },
                         )
                         item(
@@ -230,6 +244,9 @@ fun SettingAboutPage() {
                 }
             }
         }
+    }
+    if (showXuyanIntro && BuildConfig.XUYAN_UPDATES_ENABLED) {
+        XuyanIntroDialog(onDismiss = { showXuyanIntro = false })
     }
 }
 

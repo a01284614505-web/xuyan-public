@@ -45,6 +45,16 @@ class MarkdownParagraphsTest {
         assertEquals(listOf("- 第一项\n\n  补充说明", "普通段落"), splitMarkdownParagraphs(text))
     }
 
+    @Test fun detailsKeepsBlankLines() {
+        val block = "<details><summary>回顾</summary>\n第一节\n\n第二节\n</details>"
+        assertEquals(listOf("正文", block, "续写"), splitMarkdownParagraphs("正文\n\n$block\n\n续写"))
+    }
+
+    @Test fun nestedDetailsRemainWhole() {
+        val block = "<details>\n<details>\n\n摘要\n</details>\n\n补充\n</details>"
+        assertEquals(listOf(block, "普通"), splitMarkdownParagraphs("$block\n\n普通"))
+    }
+
     @Test
     fun `blank text yields nothing`() {
         assertEquals(emptyList<String>(), splitMarkdownParagraphs("\n \n"))

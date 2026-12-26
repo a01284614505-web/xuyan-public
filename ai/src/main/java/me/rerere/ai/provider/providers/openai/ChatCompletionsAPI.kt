@@ -779,6 +779,7 @@ class ChatCompletionsAPI(
                             createdAt = Clock.System.now(),
                             finishedAt = null,
                             metadata = reasoningMetadata,
+                            reasoningType = chatCompletionsReasoningType(jsonObject["reasoning_details"], reasoning),
                         )
                     )
                 }

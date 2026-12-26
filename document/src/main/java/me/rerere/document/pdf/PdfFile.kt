@@ -353,7 +353,7 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
     fun decodeStream(stream: PdfStream): ByteArray? {
         val raw = stream.raw
         val filters = streamFilters(stream.dict)
-        if (filters.isEmpty()) return raw
+        if (filters.isEmpty()) { PdfFilters.charge(raw.size); return raw }
         val params = when (val p = resolve(stream.dict["DecodeParms"] ?: stream.dict["DP"])) {
             is PdfDict -> listOf(p)
             is PdfArray -> p.items.map { resolve(it) as? PdfDict }

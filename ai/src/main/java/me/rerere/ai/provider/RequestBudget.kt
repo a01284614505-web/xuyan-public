@@ -16,25 +16,34 @@ import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
-/** A local estimate, not a tokenizer, account quota or gateway-side context limit. */
+/** Threshold for last provider-measured context usage, not an account quota or preflight tokenizer. */
 data class RequestBudget(
     val maxEstimatedInputTokens: Int = 96_000,
     val searchResults: Int = 5,
     val initialSearchCharacters: Int = 1000,
+    val approvalTimeoutSeconds: Int = 0,
+    // Ordinary chats warn without pausing; only explicit strict mode asks permission.
+    val strictApproval: Boolean = false,
 ) {
     /** A non-positive token limit disables the input guard; the search projection is independent. */
     val searchCount: Int get() = searchResults.coerceIn(1, 10)
 }
 
-enum class RequestBudgetDecision { REMOVE_SEARCH, REMOVE_TOOLS, SEND_ONCE, CANCEL }
+enum class RequestBudgetDecision { REMOVE_SEARCH, REMOVE_TOOLS, SEND_ONCE, SEND_TURN, CANCEL }
 
 data class RequestBudgetPrompt(
     val sessionId: String,
-    val estimated: Long,
+    val actualTokens: Long,
     val limit: Long,
     val canSendOnce: Boolean,
     val canRemoveSearch: Boolean,
     val canRemoveTools: Boolean,
+    val canSendTurn: Boolean = false,
+    val timeoutSeconds: Int = 0,
+    val source: BudgetPromptSource? = null,
+    val nextReminderAbove: Long? = null,
+    val modelWindow: Long? = null,
+    val outputReserve: Long? = null,
 )
 
 /** User declined or cannot safely approve this one request. */
@@ -45,10 +54,10 @@ class RequestBudgetApprovedSendFailed(cause: Throwable) : IllegalStateException(
     cause,
 )
 
-class RequestBudgetExceeded(val estimated: Long, val limit: Long) : IllegalStateException(
-    "请求已暂停，尚未发送：预计输入约 $estimated tokens，超过本机预算 $limit。请缩短上下文、减少工具输出，或在网络设置调整输入预算。" +
-        "（这不是账号额度；服务器追加内容不在估算内。） " +
-        "Request paused before sending: estimated input $estimated tokens exceeds local limit $limit."
+class RequestBudgetExceeded(val actualTokens: Long, val limit: Long) : IllegalStateException(
+    "请求已暂停，尚未发送：最近一次实际上下文 $actualTokens tokens，超过本机预算 $limit。请缩短上下文、减少工具输出，或在偏好设置调整输入预算。" +
+        "（当前尚未发送的请求用量未知；这不是账号额度。） " +
+        "Request paused before sending: last measured context $actualTokens tokens exceeds local limit $limit."
 )
 
 private const val ITEM_BYTES = 4096
@@ -182,11 +191,36 @@ fun projectLookup(raw: String, toolName: String, resultCount: Int, allowedBytes:
 }
 
 private val lookupNames = setOf("search_web", "scrape_web", "read_search_result")
+private val pagingNames = setOf("read_search_result", "read_tool_result")
+private val budgetedLookupNames = lookupNames + pagingNames
+
+/**
+ * A page has exact offsets. Do not bury truncated JSON in a content string (which
+ * would silently drop the next offset) or imply that omitted bytes were read.
+ * As with the search marker, a short stop notice may consume a few extra bytes
+ * after the turn's data allowance is exhausted, but it contains no source text.
+ */
+private fun projectLocalPage(raw: String, remaining: Int): String {
+    if (raw.bytes() <= minOf(remaining, LOOKUP_BYTES)) return raw
+    val page = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+    val id = page?.string("id")?.takeIf { it.length <= 128 }
+    val offset = (page?.get("offset") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it >= 0 }
+    return JsonObject(buildMap {
+        if (id != null) put("id", JsonPrimitive(id))
+        if (offset != null) {
+            put("offset", JsonPrimitive(offset))
+            put("nextOffset", JsonPrimitive(offset))
+        }
+        put("hasMore", JsonPrimitive(false))
+        put("error", JsonPrimitive("Local page omitted: this turn reached the client lookup allowance. No source text was sent; resume at the same offset in a later user turn."))
+    }).toString()
+}
 
 /**
  * Only the provider-bound copy is changed. Stable left-to-right allocation means that newly
  * appended tool results cannot change an already-projected prefix. Never alter pairing or IDs.
- * Provider-native search output is not controlled by this client-side projection.
+ * Search and local archive paging share the per-turn allowance, so switching readers
+ * cannot bypass it. Provider-native search output is outside this client-side projection.
  */
 @Suppress("DEPRECATION")
 internal fun List<UIMessage>.projectSearchContext(resultCount: Int, initialChars: Int = 1000): List<UIMessage> {
@@ -199,7 +233,8 @@ internal fun List<UIMessage>.projectSearchContext(resultCount: Int, initialChars
         }
         if (message.role == MessageRole.USER || message.role == MessageRole.SYSTEM) return@map message
         fun project(raw: String, name: String): String {
-            val shortened = projectLookup(raw, name, resultCount, remaining, initialChars)
+            val shortened = if (name in pagingNames) projectLocalPage(raw, remaining)
+                else projectLookup(raw, name, resultCount, remaining, initialChars)
             remaining = (remaining - shortened.bytes()).coerceAtLeast(0)
             return shortened
         }
@@ -211,7 +246,7 @@ internal fun List<UIMessage>.projectSearchContext(resultCount: Int, initialChars
                 }
                 part is UIMessagePart.ToolResult -> {
                     val name = part.toolName.ifBlank { names[part.toolCallId].orEmpty() }
-                    if (name !in lookupNames) part else {
+                    if (name !in budgetedLookupNames) part else {
                         val original = part.content
                         val raw = (original as? JsonPrimitive)?.contentOrNull ?: original.toString()
                         val projected = project(raw, name)
@@ -220,7 +255,7 @@ internal fun List<UIMessage>.projectSearchContext(resultCount: Int, initialChars
                         } else runCatching { Json.parseToJsonElement(projected) }.getOrElse { JsonPrimitive(projected) })
                     }
                 }
-                part is UIMessagePart.Tool && part.toolName in lookupNames && part.isExecuted -> {
+                part is UIMessagePart.Tool && part.toolName in budgetedLookupNames && part.isExecuted -> {
                     part.copy(output = part.output.map { output ->
                         if (output is UIMessagePart.Text) output.copy(text = project(output.text, part.toolName))
                         else output
@@ -233,34 +268,21 @@ internal fun List<UIMessage>.projectSearchContext(resultCount: Int, initialChars
     }
 }
 
-private fun textEstimate(s: String): Long = (s.bytes().toLong() + 1) / 2
-private fun mediaEstimate(url: String, reserve: Long): Long =
-    if (url.startsWith("data:")) maxOf(reserve, url.length.toLong() / 256) else reserve + textEstimate(url)
-
-/** Text, schemas, custom bodies, tool calls/results and conservative media allowances. */
-@Suppress("DEPRECATION")
-internal fun estimateInput(messages: List<UIMessage>, params: TextGenerationParams): Long {
-    fun partEstimate(part: UIMessagePart): Long = 12L + (part.metadata?.toString()?.let(::textEstimate) ?: 0L) + when (part) {
-        is UIMessagePart.Text -> textEstimate(part.text)
-        is UIMessagePart.Reasoning -> textEstimate(part.reasoning)
-        is UIMessagePart.Image -> mediaEstimate(part.url, 4096)
-        is UIMessagePart.Audio -> mediaEstimate(part.url, 16384)
-        is UIMessagePart.Video -> mediaEstimate(part.url, 32768)
-        is UIMessagePart.Document -> mediaEstimate(part.url, 16384) + textEstimate(part.fileName)
-        is UIMessagePart.Tool -> textEstimate(part.toolCallId) + textEstimate(part.toolName) +
-            textEstimate(part.input) + part.output.sumOf(::partEstimate)
-        is UIMessagePart.ToolCall -> textEstimate(part.toolCallId + part.toolName + part.arguments)
-        is UIMessagePart.ToolResult -> textEstimate(part.toolCallId + part.toolName) +
-            textEstimate(part.content.toString()) + textEstimate(part.arguments.toString())
-        is UIMessagePart.ServerTool -> textEstimate(part.toolCallId + part.toolName) +
-            textEstimate(part.input.toString()) + textEstimate(part.output.toString())
-        is UIMessagePart.Notice -> textEstimate(part.text)
-        else -> 0L
+/** Same recorded context value as the chat UI. A previous completed request
+ * is not a measurement of the unsent next request. Never create a local estimate.
+ * A legacy cumulative multi-step usage value is not a valid measurement.
+ */
+fun actualContextTokens(messages: List<UIMessage>, model: Model): Long? {
+    val afterCheckpoint = messages.drop(messages.indexOfLast { it.isContextCheckpoint } + 1)
+    val message = afterCheckpoint.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isNoticeOnly } ?: return null
+    if (message.modelId != model.id) return null
+    fun measured(item: UIMessage): Long? {
+        if (item.modelId != model.id || (item.lastUsage == null && (item.stepCount ?: 1) > 1)) return null
+        return item.contextTokens()?.toLong()?.takeIf { it >= 0 }
     }
-    return 512L + messages.sumOf { 16L + it.parts.sumOf(::partEstimate) } +
-        params.tools.sumOf { 64L + textEstimate(it.name + it.description) +
-            textEstimate(it.parameters()?.toString().orEmpty()) } +
-        (params.customBody + params.model.customBodies).sumOf { 8L + textEstimate(it.key) + textEstimate(it.value.toString()) }
+    return measured(message) ?: message.sequenceId?.let { first ->
+        afterCheckpoint.lastOrNull { it.id == first }?.let(::measured)
+    }
 }
 
 /**
@@ -309,6 +331,8 @@ internal fun List<UIMessage>.removeCompletedToolsForRequest(searchOnly: Boolean)
     }
 }
 
+private data class TurnApproval(val key: String, val limit: Long, val allowedActualTokens: Long, val removal: RequestBudgetDecision? = null)
+
 private data class PreparedRequest(val messages: List<UIMessage>, val explicitlyApproved: Boolean = false)
 
 private suspend fun prepare(
@@ -316,33 +340,64 @@ private suspend fun prepare(
     params: TextGenerationParams,
     budget: RequestBudget,
     decide: (suspend (RequestBudgetPrompt) -> RequestBudgetDecision)?,
+    getApproval: () -> TurnApproval?,
+    saveApproval: (TurnApproval?) -> Unit,
+    observe: ((BudgetObservation) -> Unit)?,
 ): PreparedRequest {
     var projected = messages.projectSearchContext(budget.searchCount, budget.initialSearchCharacters.coerceIn(100, 10_000))
-    val contextLength = params.model.contextLength.toLong()
-    val reserve = (params.maxTokens ?: 4096).coerceAtLeast(0).toLong()
-    val hardLimit = if (contextLength > 0) (contextLength - reserve).coerceAtLeast(1) else Long.MAX_VALUE
-    val softLimit = budget.maxEstimatedInputTokens.takeIf { it > 0 }?.toLong() ?: Long.MAX_VALUE
-    val limit = minOf(softLimit, hardLimit)
-    var approved = false
-    while (true) {
-        val estimate = estimateInput(projected, params)
-        if (estimate <= limit) return PreparedRequest(projected, approved)
-        val session = params.sessionId
-        if (decide == null || session == null) throw RequestBudgetExceeded(estimate, limit)
-        approved = true
-        val noSearch = projected.removeCompletedToolsForRequest(true)
-        val noTools = projected.removeCompletedToolsForRequest(false)
-        when (decide(RequestBudgetPrompt(session, estimate, limit, estimate <= hardLimit,
-            noSearch != projected, noTools != projected))) {
-            RequestBudgetDecision.REMOVE_SEARCH -> projected = noSearch
-            RequestBudgetDecision.REMOVE_TOOLS -> projected = noTools
-            RequestBudgetDecision.SEND_ONCE -> {
-                if (estimate <= hardLimit) return PreparedRequest(projected, true)
-                // An invalid UI decision must never bypass the selected model's declared context.
-                throw RequestBudgetExceeded(estimate, hardLimit)
-            }
-            RequestBudgetDecision.CANCEL -> throw RequestBudgetCancelled()
+    val effective = params.budgetOverride ?: budget.maxEstimatedInputTokens
+    val limit = effective.toLong()
+    val strict = params.budgetStrictOverride ?: budget.strictApproval
+    // Previous usage is a measurement only of the last completed provider request.
+    val actual = if (params.budgetMeasurementSupplied) params.budgetMeasuredContextTokens else actualContextTokens(messages, params.model)
+    val window = params.model.contextLength.toLong().takeIf { it > 1 }
+    val reserve = window?.let {
+        (params.maxTokens?.toLong()?.takeIf { it > 0 } ?: minOf(8192L, it / 10)).coerceIn(1L, it - 1L)
+    }
+    params.sessionId?.let { sessionId ->
+        observe?.invoke(BudgetObservation(
+            sessionId = sessionId, modelId = params.model.id.toString(), checkpointId = params.budgetCheckpointId,
+            actualTokens = actual, limit = limit, strict = strict, modelWindow = window,
+            outputReserve = reserve, source = params.budgetPromptSource,
+        ))
+    }
+    if (effective <= 0 || !strict) { saveApproval(null); return PreparedRequest(projected) }
+    val userId = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic && !it.isContextCheckpoint }?.id
+    val key = params.budgetTurnId?.let { id -> userId?.let { "${params.sessionId}:${params.model.id}:$id:$it" } }
+    val prior = getApproval()
+    if (prior != null && (prior.key != key || prior.limit != limit)) saveApproval(null)
+    val grant = getApproval()?.takeIf { key != null && it.key == key && it.limit == limit }
+    val removal = grant?.removal
+    if (removal != null) projected = projected.removeCompletedToolsForRequest(removal == RequestBudgetDecision.REMOVE_SEARCH)
+
+    if (actual == null || actual <= limit) return PreparedRequest(projected, removal != null)
+    if (grant != null && actual <= grant.allowedActualTokens) return PreparedRequest(projected, true)
+    val session = params.sessionId
+    if (decide == null || session == null) throw RequestBudgetExceeded(actual, limit)
+    val noSearch = projected.removeCompletedToolsForRequest(true)
+    val noTools = projected.removeCompletedToolsForRequest(false)
+    val reminderAbove = actual + maxOf(4096L, actual / 4)
+    fun remember(selection: RequestBudgetDecision?) {
+        if (key != null) saveApproval(TurnApproval(key, limit,
+            reminderAbove, selection))
+    }
+    return when (val decision = decide(RequestBudgetPrompt(session, actual, limit, true,
+        noSearch != projected, noTools != projected, key != null, budget.approvalTimeoutSeconds,
+        params.budgetPromptSource, reminderAbove.takeIf { key != null }, window, reserve))) {
+        RequestBudgetDecision.REMOVE_SEARCH, RequestBudgetDecision.REMOVE_TOOLS -> {
+            val cleaned = if (decision == RequestBudgetDecision.REMOVE_SEARCH) noSearch else noTools
+            if (cleaned == projected) throw RequestBudgetCancelled()
+            // Historical measured count cannot change until the next provider response.
+            // Send the explicitly approved cleaned copy once, retaining this projection for the round.
+            remember(decision)
+            PreparedRequest(cleaned, true)
         }
+        RequestBudgetDecision.SEND_ONCE, RequestBudgetDecision.SEND_TURN -> {
+            if (decision == RequestBudgetDecision.SEND_TURN) remember(removal)
+            else if (key != null) saveApproval(null)
+            PreparedRequest(projected, true)
+        }
+        RequestBudgetDecision.CANCEL -> { saveApproval(null); throw RequestBudgetCancelled() }
     }
 }
 
@@ -350,33 +405,37 @@ private suspend fun prepare(
 internal class BudgetGuardProvider<T : ProviderSetting>(
     private val delegate: Provider<T>,
     private val decide: (suspend (RequestBudgetPrompt) -> RequestBudgetDecision)? = null,
+    private val observe: ((BudgetObservation) -> Unit)? = null,
     private val budget: () -> RequestBudget,
 ) : Provider<T> by delegate {
+    private var approval: TurnApproval? = null
     override suspend fun generateText(providerSetting: T, messages: List<UIMessage>, params: TextGenerationParams): TextGenerationResult {
-        val prepared = prepare(messages, params, budget(), decide)
+        val prepared = prepare(messages, params, budget(), decide, { approval }, { approval = it }, observe)
         try {
             return delegate.generateText(providerSetting, prepared.messages, params)
         } catch (e: CancellationException) {
+            approval = null
             throw e
         } catch (e: Throwable) {
-            if (prepared.explicitlyApproved) throw RequestBudgetApprovedSendFailed(e)
+            if (prepared.explicitlyApproved) { approval = null; throw RequestBudgetApprovedSendFailed(e) }
             throw e
         }
     }
 
     override suspend fun streamText(providerSetting: T, messages: List<UIMessage>, params: TextGenerationParams): Flow<StreamChunk> = flow {
-        val prepared = prepare(messages, params, budget(), decide)
+        val prepared = prepare(messages, params, budget(), decide, { approval }, { approval = it }, observe)
         // Only guard upstream failures; do not wrap cancellation or a downstream collector failure.
         val upstream = try {
             delegate.streamText(providerSetting, prepared.messages, params)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (prepared.explicitlyApproved) throw RequestBudgetApprovedSendFailed(e)
+            if (prepared.explicitlyApproved) { approval = null; throw RequestBudgetApprovedSendFailed(e) }
             throw e
         }
         emitAll(if (prepared.explicitlyApproved) upstream.catch { e ->
-            if (e is CancellationException) throw e
+            if (e is CancellationException) { approval = null; throw e }
+            approval = null
             throw RequestBudgetApprovedSendFailed(e)
         } else upstream)
     }

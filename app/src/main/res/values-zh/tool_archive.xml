@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tool_archive_title">本地工具资料库</string>
+    <string name="tool_archive_explanation">超长工具原文压缩存储，通过 ID 分页读取，不重新联网。达到容量上限后优先淘汰最近最少访问的原文，对话中的摘要和来源仍保留。</string>
+    <string name="tool_archive_usage">已占用：%1$s MiB / %2$d MiB</string>
+    <string name="tool_archive_custom_limit">自定义容量（8–512 MiB）</string>
+    <string name="tool_archive_refresh">刷新</string>
+    <string name="tool_archive_clear">清理原文</string>
+    <string name="tool_archive_clear_confirm">清除已归档的工具和搜索原文？聊天历史、摘要及其他应用数据不受影响。过期资料不会自动重新查询。</string>
+</resources>

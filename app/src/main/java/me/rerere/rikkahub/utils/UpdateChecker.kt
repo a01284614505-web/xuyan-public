@@ -38,6 +38,7 @@ import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -210,6 +211,53 @@ internal fun chooseUpdate(releases: List<GitHubRelease>, installed: Int, preview
                 release.body.orEmpty().take(32_000), downloads)
         }.maxByOrNull { it.versionCode }
 
+/** Asset name is only a hint; check the actual archive's native library directories. */
+internal fun matchesReleaseAbi(file: File, name: String, deviceAbis: List<String>): Boolean {
+    val supported = deviceAbis.toSet().intersect(setOf("arm64-v8a", "x86_64"))
+    val declared = when {
+        name.endsWith("-arm64.apk") -> setOf("arm64-v8a")
+        name.endsWith("-x86_64.apk") -> setOf("x86_64")
+        name.endsWith("-universal.apk") -> supported
+        else -> return false
+    }
+    val usable = supported.intersect(declared)
+    if (usable.isEmpty()) return false
+    return runCatching {
+        ZipFile(file).use { zip ->
+            val native = zip.entries().asSequence().filter { !it.isDirectory }.mapNotNull {
+                val parts = it.name.split('/')
+                if (parts.size == 3 && parts[0] == "lib" && parts[2].endsWith(".so")) parts[1] else null
+            }.toSet()
+            // Java-only APKs have no native architecture requirement; otherwise at least
+            // one declared ABI must really be present.
+            native.isEmpty() || native.any { it in usable }
+        }
+    }.getOrDefault(false)
+}
+
+/** Recheck the stored bytes when handing off to the installer; never trust a stale file path. */
+internal suspend fun matchesReleaseDigest(file: File, download: UpdateDownload): Boolean {
+    if (download.bytes !in 1..MAX_APK || file.length() != download.bytes ||
+        !digestPattern.matches("sha256:${download.sha256}")) return false
+    val digest = MessageDigest.getInstance("SHA-256")
+    var bytes = 0L
+    return try {
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buffer)
+                if (n < 0) break
+                bytes += n
+                if (bytes > download.bytes) return false
+                digest.update(buffer, 0, n)
+            }
+        }
+        bytes == download.bytes && hex(digest.digest()).equals(download.sha256, ignoreCase = true)
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { false }
+}
+
 internal fun safeReleaseRedirect(url: HttpUrl): Boolean =
     url.scheme == "https" && url.port == 443 &&
         url.username.isEmpty() && url.password.isEmpty() &&
@@ -240,14 +288,19 @@ class UpdateChecker(
     private val downloadMutex = Mutex()
     val supported: Boolean = BuildConfig.XUYAN_UPDATES_ENABLED && !BuildConfig.IS_PLAY_STORE &&
         BuildConfig.APPLICATION_ID == RP_PLAY_PACKAGE
-    private val savedPublicRepositoryInput = prefs.getString("publicRepository", null)
-    private val savedPublicRepository = savedPublicRepositoryInput?.let(::normalizePublicUpdateRepository)
+    private val initialSource = resolveInitialUpdateSource(
+        supported = supported,
+        enabled = prefs.getBoolean("enabled", true),
+        hasExplicitEnabled = prefs.contains("enabled"),
+        savedPublicRepositoryInput = prefs.getString("publicRepository", null),
+        hasPrivateCredential = supported && prefs.getString("publicRepository", null) == null &&
+            UpdateCredential.read(context) != null,
+    )
     private val _preferences = MutableStateFlow(UpdatePreferences(
-        authorized = supported && prefs.getBoolean("enabled", true) &&
-            (savedPublicRepository != null || (savedPublicRepositoryInput == null && UpdateCredential.read(context) != null)),
+        authorized = initialSource.authorized,
         includePrerelease = prefs.getBoolean("preview", true),
         automatic = prefs.getBoolean("automatic", true),
-        publicRepository = savedPublicRepository,
+        publicRepository = initialSource.publicRepository,
     ))
     val preferences: StateFlow<UpdatePreferences> = _preferences
 
@@ -400,6 +453,7 @@ class UpdateChecker(
                     check(bytes == download.bytes && hex(digest.digest()) == download.sha256) { "APK 校验值不匹配" }
                 }
                 check(preferences.value.revision == config.revision && tokenFor(config) == token)
+                check(matchesReleaseAbi(file, download.name, Build.SUPPORTED_ABIS.toList())) { "APK 架构不匹配" }
                 verifyPackage(file, info.versionCode)
                 file
             } catch (e: Throwable) {
@@ -426,15 +480,17 @@ class UpdateChecker(
     }
 
     /** Explicit second user action; the system installer still requires confirmation. */
-    suspend fun openVerifiedInstaller(activityContext: Context, file: File, code: Int, repository: String = XUYAN_REPOSITORY) {
+    suspend fun openVerifiedInstaller(activityContext: Context, file: File, info: UpdateInfo, download: UpdateDownload) {
         check(supported)
         val config = preferences.value
-        check(repository == config.repository)
+        check(info.sourceRepository == config.repository && download in info.downloads)
         val token = tokenFor(config)
         withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "verified-release").canonicalFile
             check(file.canonicalFile.parentFile == dir)
-            verifyPackage(file, code)
+            check(matchesReleaseDigest(file, download)) { "APK 校验值不匹配" }
+            check(matchesReleaseAbi(file, download.name, Build.SUPPORTED_ABIS.toList())) { "APK 架构不匹配" }
+            verifyPackage(file, info.versionCode)
             check(preferences.value.revision == config.revision && tokenFor(config) == token)
         }
         check(context.packageManager.canRequestPackageInstalls()) { "请先允许续演安装未知应用" }

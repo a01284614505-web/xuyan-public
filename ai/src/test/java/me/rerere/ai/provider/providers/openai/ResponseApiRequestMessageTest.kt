@@ -1,6 +1,7 @@
 package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -12,6 +13,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
+import me.rerere.ai.provider.CustomBody
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
@@ -405,6 +407,21 @@ class ResponseApiRequestMessageTest {
         val reasoning = requestBody["reasoning"]?.jsonObject
         assertTrue("reasoning should exist", reasoning != null)
         assertEquals("auto", reasoning!!["summary"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `custom reasoning effort does not erase default summary and explicit override stays explicit`() {
+        val provider = ProviderSetting.OpenAI(baseUrl = "https://relay.example/v1", useResponseApi = true)
+        val params = createReasoningParams(ReasoningLevel.AUTO)
+        val customized = invokeBuildRequestBody(provider, params.copy(customBody = listOf(
+            CustomBody("reasoning", buildJsonObject { put("effort", "high") }),
+        )), stream = true)
+        assertEquals("auto", customized["reasoning"]?.jsonObject?.get("summary")?.jsonPrimitive?.content)
+        assertEquals("high", customized["reasoning"]?.jsonObject?.get("effort")?.jsonPrimitive?.content)
+        val explicitOverride = invokeBuildRequestBody(provider, params.copy(customBody = listOf(
+            CustomBody("reasoning", buildJsonObject { put("summary", JsonNull) }),
+        )), stream = true)
+        assertEquals(JsonNull, explicitOverride["reasoning"]?.jsonObject?.get("summary"))
     }
 
     @Test

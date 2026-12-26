@@ -98,117 +98,197 @@ class RequestBudgetTest {
         assertEquals(server, copy[2].parts.last())
     }
 
+    private fun measured(model: Model, count: Int, text: String = "answer"): UIMessage =
+        UIMessage.assistant(text).copy(modelId = model.id,
+            lastUsage = me.rerere.ai.core.TokenUsage(promptTokens = count, completionTokens = 0))
+
     @Test
-    fun `guard checks streaming and nonstreaming every invocation without retry`() = runTest {
+    fun `guard uses measured context not unsent length and zero disables`() = runTest {
         val provider = CountingProvider()
-        var budget = RequestBudget(1_000)
+        var budget = RequestBudget(1000, strictApproval = true)
         val guard = BudgetGuardProvider(provider) { budget }
-        val params = TextGenerationParams(Model())
-        val small = listOf(UIMessage.user("hello"))
-        val huge = small + UIMessage.user("诗".repeat(1000))
-        guard.generateText(ProviderSetting.OpenAI(), small, params)
-        assertEquals(1, provider.calls)
+        val model = Model()
+        val params = TextGenerationParams(model)
+        val unknown = listOf(UIMessage.user("诗".repeat(10000)))
+        guard.generateText(ProviderSetting.OpenAI(), unknown, params)
+        val large = unknown + measured(model, 2000)
         val caught = runCatching { withRetry(RetryPolicy(maxRetries = 3, retryOn = { true })) {
-            guard.streamText(ProviderSetting.OpenAI(), huge, params).toList()
+            guard.streamText(ProviderSetting.OpenAI(), large, params).toList()
         } }.exceptionOrNull()
         assertTrue(caught is RequestBudgetExceeded)
+        assertEquals(2000L, (caught as RequestBudgetExceeded).actualTokens)
         assertEquals(1, provider.calls)
-        val second = runCatching { guard.generateText(ProviderSetting.OpenAI(), huge, params) }.exceptionOrNull()
-        assertTrue(second is RequestBudgetExceeded)
         budget = budget.copy(maxEstimatedInputTokens = 0)
-        guard.streamText(ProviderSetting.OpenAI(), huge, params).toList()
+        guard.streamText(ProviderSetting.OpenAI(), large, params).toList()
         assertEquals(2, provider.calls)
-        assertEquals(huge, provider.lastMessages)
     }
 
-    @Test
-    fun `budget boundary includes tool descriptions and tool loop output`() = runTest {
-        val provider = CountingProvider()
-        val base = listOf(UIMessage.user("hello"))
-        val tool = Tool("toy", "abc".repeat(500), execute = { emptyList() })
-        val params = TextGenerationParams(Model(), tools = listOf(tool))
-        val boundary = estimateInput(base, params).toInt()
-        val guard = BudgetGuardProvider(provider) { RequestBudget(boundary) }
-        guard.generateText(ProviderSetting.OpenAI(), base, params)
-        val next = base + assistant(UIMessagePart.Tool("call", "toy", "{}", listOf(UIMessagePart.Text("x".repeat(4000)))))
-        val error = runCatching { guard.generateText(ProviderSetting.OpenAI(), next, params) }.exceptionOrNull()
-        assertTrue(error is RequestBudgetExceeded)
-        assertEquals(1, provider.calls)
+    @Test fun `actual context matches message UI value and legacy single usage`() {
+        val model = Model()
+        val measured = UIMessage.assistant("answer").copy(modelId = model.id,
+            lastUsage = me.rerere.ai.core.TokenUsage(promptTokens = 700, completionTokens = 100),
+            usage = me.rerere.ai.core.TokenUsage(promptTokens = 9000, completionTokens = 900), stepCount = 7)
+        val history = listOf(UIMessage.user("q"), measured)
+        assertEquals(measured.contextTokens()?.toLong(), actualContextTokens(history, model))
+        assertEquals(800L, actualContextTokens(history, model))
+        val legacy = measured.copy(lastUsage = null, stepCount = 1)
+        assertEquals(legacy.contextTokens()?.toLong(), actualContextTokens(listOf(legacy), model))
+        assertNull(actualContextTokens(listOf(measured.copy(lastUsage = null)), model))
+        assertNull(actualContextTokens(history, Model()))
+        assertNull(actualContextTokens(history + UIMessage.user("summary").copy(isContextCheckpoint = true), model))
+        val bubble = UIMessage.assistant("second").copy(modelId = model.id, sequenceId = measured.id)
+        assertEquals(800L, actualContextTokens(history + bubble, model))
+        assertNull(actualContextTokens(history + UIMessage.user("summary").copy(isContextCheckpoint = true) + bubble, model))
+        assertNull(actualContextTokens(history + UIMessage.assistant("unknown").copy(modelId = model.id), model))
     }
 
-    @Test
-    fun `small model reserves output space and stops before sending`() = runTest {
+    @Test fun `explicit original history measurement wins and unknown does not estimate`() = runTest {
         val provider = CountingProvider()
-        val guard = BudgetGuardProvider(provider) { RequestBudget(96_000) }
-        val params = TextGenerationParams(Model(contextLength = 2048), maxTokens = 512)
-        guard.generateText(ProviderSetting.OpenAI(), listOf(UIMessage.user("x".repeat(1000))), params)
-        val longInput = listOf(UIMessage.user("x".repeat(2500)))
-        val error = runCatching { guard.generateText(ProviderSetting.OpenAI(), longInput, params) }.exceptionOrNull()
-        assertTrue(error is RequestBudgetExceeded)
-        assertEquals(1536L, (error as RequestBudgetExceeded).limit)
-        assertEquals(1, provider.calls)
-        assertEquals("x".repeat(2500), longInput.single().toText())
+        val model = Model()
+        val guard = BudgetGuardProvider(provider) { RequestBudget(1000, strictApproval = true) }
+        val transformed = listOf(measured(model, 100000))
+        guard.generateText(ProviderSetting.OpenAI(), transformed, TextGenerationParams(model, budgetMeasurementSupplied = true))
+        val error = runCatching { guard.generateText(ProviderSetting.OpenAI(), listOf(UIMessage.user("q")),
+            TextGenerationParams(model, budgetMeasurementSupplied = true, budgetMeasuredContextTokens = 2000)) }.exceptionOrNull()
+        assertEquals(2000L, (error as RequestBudgetExceeded).actualTokens)
     }
 
-    @Test
-    fun `remove only completed history in request copy and ask again if still over limit`() = runTest {
+    @Test fun `clear historical tools once without asking again on unchanged measured usage`() = runTest {
         val provider = CountingProvider()
+        val model = Model()
         val oldSearch = lookup("s", lookupData(5, "大".repeat(4000)))
         val oldTool = UIMessagePart.Tool("t", "toy", "{}", listOf(UIMessagePart.Text("x".repeat(6000))))
+        val oldAnswer = measured(model, 3000).copy(parts = listOf(oldSearch, oldTool, UIMessagePart.Text("old prose")))
         val active = lookup("ongoing", lookupData(1, "short"))
-        val history = listOf(UIMessage.user("old"), assistant(oldSearch, oldTool, UIMessagePart.Text("old prose")),
-            UIMessage.user("new prose"), assistant(active))
-        val choices = mutableListOf<RequestBudgetPrompt>()
+        val history = listOf(UIMessage.user("old"), oldAnswer, UIMessage.user("new prose"), assistant(active))
+        var prompts = 0
         val guard = BudgetGuardProvider(provider, decide = {
-            choices += it
-            if (choices.size == 1) RequestBudgetDecision.REMOVE_SEARCH else RequestBudgetDecision.REMOVE_TOOLS
-        }) { RequestBudget(1500) }
-        guard.generateText(ProviderSetting.OpenAI(), history, TextGenerationParams(Model()))
-        assertEquals(2, choices.size)
-        assertTrue(choices.first().canRemoveSearch)
-        assertFalse(choices.last().canRemoveSearch)
-        assertTrue(choices.last().estimated < choices.first().estimated)
+            prompts++
+            assertEquals(3000L, it.actualTokens)
+            assertTrue(it.canRemoveSearch && it.canRemoveTools)
+            RequestBudgetDecision.REMOVE_TOOLS
+        }) { RequestBudget(1000, strictApproval = true) }
+        val params = TextGenerationParams(model, budgetTurnId = "one", budgetMeasurementSupplied = true, budgetMeasuredContextTokens = 3000)
+        repeat(2) { guard.generateText(ProviderSetting.OpenAI(), history, params) }
+        assertEquals(1, prompts)
         assertEquals(listOf("ongoing"), provider.lastMessages.flatMap { it.getTools() }.map { it.toolCallId })
-        assertEquals(listOf("old", "old prose", "new prose"), provider.lastMessages.map { it.toText() }.filter { it.isNotEmpty() })
         assertEquals(listOf("s", "t", "ongoing"), history.flatMap { it.getTools() }.map { it.toolCallId })
     }
 
-    @Test
-    fun `send once permits one oversized attempt and quota failure never replays`() = runTest {
+    @Test fun `confirmed send failure does not retry even above nominal model context`() = runTest {
         val provider = CountingProvider()
-        var decisions = 0
+        val model = Model(contextLength = 2048)
         val guard = BudgetGuardProvider(provider, decide = {
-            decisions++
-            if (decisions == 1) RequestBudgetDecision.SEND_ONCE else RequestBudgetDecision.CANCEL
-        }) { RequestBudget(1000) }
+            assertTrue(it.canSendOnce)
+            assertFalse(it.canRemoveSearch || it.canRemoveTools)
+            RequestBudgetDecision.SEND_ONCE
+        }) { RequestBudget(1000, strictApproval = true) }
         provider.failure = java.io.IOException("HTTP 429")
-        val large = listOf(UIMessage.user("x".repeat(5000)))
-        val params = TextGenerationParams(Model())
         val error = runCatching { withRetry(RetryPolicy(maxRetries = 3, retryOn = { true })) {
-            guard.generateText(ProviderSetting.OpenAI(), large, params)
+            guard.generateText(ProviderSetting.OpenAI(), listOf(measured(model, 3000)), TextGenerationParams(model))
         } }.exceptionOrNull()
         assertTrue(error is RequestBudgetApprovedSendFailed)
         assertEquals(1, provider.calls)
-        assertEquals(1, decisions)
-        val next = runCatching { guard.generateText(ProviderSetting.OpenAI(), large, params) }.exceptionOrNull()
-        assertTrue(next is RequestBudgetCancelled)
-        assertEquals(2, decisions)
-        assertEquals(1, provider.calls)
     }
 
-    @Test
-    fun `cannot approve a declared hard limit`() = runTest {
+    @Test fun `turn approval follows measured tool steps but not new user or big expansion`() = runTest {
         val provider = CountingProvider()
+        var prompts = 0
+        val model = Model()
         val guard = BudgetGuardProvider(provider, decide = {
-            assertFalse(it.canSendOnce)
+            prompts++
+            assertEquals(it.actualTokens + maxOf(4096L, it.actualTokens / 4), it.nextReminderAbove)
+            assertEquals("chat title", it.source?.conversationTitle)
+            RequestBudgetDecision.SEND_TURN
+        }) { RequestBudget(500, strictApproval = true) }
+        val params = TextGenerationParams(model, budgetTurnId = "turn", budgetPromptSource = BudgetPromptSource("chat title", "assistant", "model"))
+        val user = UIMessage.user("question")
+        guard.generateText(ProviderSetting.OpenAI(), listOf(user, measured(model, 1000)), params)
+        guard.generateText(ProviderSetting.OpenAI(), listOf(user, measured(model, 1100)), params)
+        assertEquals(1, prompts)
+        guard.generateText(ProviderSetting.OpenAI(), listOf(user, measured(model, 7000)), params)
+        assertEquals(2, prompts)
+        guard.generateText(ProviderSetting.OpenAI(), listOf(user, measured(model, 7000), UIMessage.user("next")), params)
+        assertEquals(3, prompts)
+        guard.generateText(ProviderSetting.OpenAI(), listOf(user, measured(model, 7000)), params.copy(budgetTurnId = "regenerate"))
+        assertEquals(4, prompts)
+    }
+
+    @Test fun `RP zero disables prompts without disabling search projection`() = runTest {
+        val provider = CountingProvider()
+        val model = Model()
+        val guard = BudgetGuardProvider(provider, decide = { error("should not prompt") }) { RequestBudget(1, strictApproval = true) }
+        val history = listOf(UIMessage.user("q"), measured(model, 50000).copy(parts = listOf(lookup("s", lookupData(10, "文".repeat(20000))))))
+        guard.generateText(ProviderSetting.OpenAI(), history, TextGenerationParams(model, budgetOverride = 0))
+        assertTrue(provider.lastMessages.last().getTools().single().payload().length < history.last().getTools().single().payload().length)
+        assertEquals(1, provider.calls)
+        guard.generateText(ProviderSetting.OpenAI(), history, TextGenerationParams(model, budgetOverride = 60000))
+        assertEquals(2, provider.calls)
+    }
+
+    @Test fun `ordinary mode passes requests and observes only actual prior usage`() = runTest {
+        val model = Model(contextLength = 128000)
+        val provider = CountingProvider()
+        val observations = mutableListOf<BudgetObservation>()
+        val guard = BudgetGuardProvider(provider, decide = { error("Ordinary mode must never ask approval") },
+            observe = { observations.add(it) }) { RequestBudget(96000) }
+        val params = TextGenerationParams(model, maxTokens = 8000, budgetMeasurementSupplied = true,
+            budgetMeasuredContextTokens = 98000, budgetCheckpointId = "cp1")
+        guard.streamText(ProviderSetting.OpenAI(), listOf(UIMessage.user("q")), params).toList()
+        guard.generateText(ProviderSetting.OpenAI(), listOf(UIMessage.user("huge".repeat(10000))),
+            params.copy(budgetMeasuredContextTokens = null))
+        assertEquals(2, provider.calls)
+        assertEquals(98000L, observations.first().actualTokens)
+        assertEquals(120000L, observations.first().usableModelWindow)
+        assertEquals("cp1", observations.first().checkpointId)
+        assertNull(observations.last().actualTokens)
+    }
+
+    @Test fun `RP may opt out of global strict and opt into strict while global warns`() = runTest {
+        val provider = CountingProvider()
+        val model = Model()
+        var budget = RequestBudget(1000, strictApproval = true)
+        var prompts = 0
+        val guard = BudgetGuardProvider(provider, decide = {
+            prompts++
             RequestBudgetDecision.SEND_ONCE
-        }) { RequestBudget(1000) }
-        val result = runCatching {
-            guard.generateText(ProviderSetting.OpenAI(), listOf(UIMessage.user("x".repeat(5000))),
-                TextGenerationParams(Model(contextLength = 2048), maxTokens = 512))
-        }.exceptionOrNull()
-        assertTrue(result is RequestBudgetExceeded)
-        assertEquals(0, provider.calls)
+        }) { budget }
+        val messages = listOf(measured(model, 3000))
+        guard.generateText(ProviderSetting.OpenAI(), messages, TextGenerationParams(model, budgetStrictOverride = false))
+        assertEquals(0, prompts)
+        budget = budget.copy(strictApproval = false)
+        guard.generateText(ProviderSetting.OpenAI(), messages, TextGenerationParams(model, budgetStrictOverride = true))
+        assertEquals(1, prompts)
+    }
+
+    @Test fun `both archive page aliases share total allowance without corrupting offsets or history`() {
+        val id = "arc_" + "a".repeat(64)
+        val raw = JsonObject(mapOf(
+            "id" to JsonPrimitive(id), "offset" to JsonPrimitive(3000),
+            "nextOffset" to JsonPrimitive(5600), "hasMore" to JsonPrimitive(true),
+            "text" to JsonPrimitive("汉".repeat(2600)),
+        )).toString()
+        val tools = (0..19).map { index ->
+            UIMessagePart.Tool("read-$index", if (index % 2 == 0) "read_tool_result" else "read_search_result",
+                "{}", listOf(UIMessagePart.Text(raw)))
+        }
+        val user = UIMessage.user("q")
+        val history = listOf(user, assistant(*tools.toTypedArray()))
+        val prefix = listOf(user, assistant(*tools.take(3).toTypedArray())).projectSearchContext(10)
+        val projected = history.projectSearchContext(10)
+        val pages = projected.last().getTools().map { it.payload() }
+        assertEquals(prefix.last().getTools().map { it.payload() }, pages.take(3))
+        assertEquals(tools.map { it.toolCallId }, projected.last().getTools().map { it.toolCallId })
+        assertEquals(20, history.last().getTools().count { it.payload() == raw })
+        assertTrue(pages.take(4).all { it == raw })
+        val last = Json.parseToJsonElement(pages.last()).jsonObject
+        assertEquals(id, last.getValue("id").jsonPrimitive.content)
+        assertEquals("3000", last.getValue("nextOffset").jsonPrimitive.content)
+        assertFalse(last.containsKey("text"))
+        assertNotNull(last["error"])
+        assertTrue(pages.sumOf { it.toByteArray().size } < 40 * 1024)
+        val nextRound = (history + UIMessage.user("continue") + assistant(tools.first())).projectSearchContext(10)
+        assertEquals(raw, nextRound.last().getTools().single().payload())
     }
 
     private class CountingProvider : Provider<ProviderSetting> {

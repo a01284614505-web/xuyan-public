@@ -14,6 +14,7 @@ import me.rerere.ai.provider.stream.DecodeResult
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.OpenRouterReasoningMetadata
+import me.rerere.ai.ui.ReasoningType
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
@@ -112,6 +113,7 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                         createdAt = Clock.System.now(),
                         finishedAt = null,
                         metadata = reasoningMetadata,
+                        reasoningType = chatCompletionsReasoningType(payload["reasoning_details"], reasoning),
                     ))
                 }
                 if (content.isNotEmpty()) add(UIMessagePart.Text(content))
@@ -185,6 +187,8 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         private var sequence = 0
         private var textId: String? = null
         private var reasoningId: String? = null
+        private var reasoningType: ReasoningType = ReasoningType.REASONING_TEXT
+        private var reasoningHasText = false
         private var imageId: String? = null
         private val openToolIds = linkedSetOf<String>()
         private var lastToolId: String? = null
@@ -208,9 +212,20 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                         addAll(closeTools())
                         val id = reasoningId ?: nextId(sourceId, "reasoning").also {
                             reasoningId = it
-                            add(StreamChunk.ReasoningStart(it, part.metadata))
+                            reasoningType = part.reasoningType
+                            reasoningHasText = false
+                            add(StreamChunk.ReasoningStart(it, part.metadata, reasoningType))
                         }
-                        add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata))
+                        // Metadata-only frames must never erase a previously recognized summary.
+                        // If one continuous reasoning part mixes raw and summary text, keep its
+                        // type conservative rather than labeling the entire text a public summary.
+                        if (part.reasoning.isNotEmpty()) {
+                            reasoningType = if (!reasoningHasText) part.reasoningType
+                                else if (reasoningType == part.reasoningType) reasoningType
+                                else ReasoningType.REASONING_TEXT
+                            reasoningHasText = true
+                        }
+                        add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata, reasoningType))
                     }
                     is UIMessagePart.Tool -> {
                         addAll(closeText())

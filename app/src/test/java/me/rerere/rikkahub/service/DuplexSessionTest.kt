@@ -85,4 +85,34 @@ class DuplexSessionTest {
         assertTrue(store.persisted!!.currentMessages[1].getTools().single().isExecuted)
         assertEquals(setOf(user.id), session.duplexUnread.value)
     }
+    @Test fun toolBoundarySeesOnlyUnobservedRealPersistedInput() = runBlocking {
+        val id = Uuid.random()
+        val initialUser = UIMessage.user("查资料")
+        val initial = Conversation.ofId(id).copy(messageNodes = listOf(initialUser.toMessageNode()))
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(id, initial, this, store, {})
+        session.initialize(load = { store.persisted })
+        val step = DuplexStep().apply { observed = setOf(initialUser.id) }
+        session.duplexUnread.value = setOf(initialUser.id)
+        assertFalse(step.hasIncomingInput(session.duplexUnread.value, session.state.value.currentMessages))
+        val reply = UIMessage.assistant("").copy(parts = listOf(
+            me.rerere.ai.ui.UIMessagePart.Tool("call-1", "lookup", "{}", output = listOf(me.rerere.ai.ui.UIMessagePart.Text("结果")))
+        ))
+        val first = UIMessage.user("先不要继续")
+        val second = UIMessage.user("换一个方向")
+        assertTrue(session.appendDuplexInput(session.incarnation, first, true) { true })
+        assertTrue(session.appendDuplexInput(session.incarnation, second, true) { true })
+        session.update { it.upsertDuplexReply(reply.id, initial.messageNodes.single().id, reply) }
+        session.flush()
+        assertTrue(step.hasIncomingInput(session.duplexUnread.value, session.state.value.currentMessages))
+        val history = store.persisted!!.currentMessages
+        assertEquals(listOf(initialUser.id, reply.id, first.id, second.id), history.map { it.id })
+        assertTrue(history[1].getTools().single().isExecuted)
+        val next = DuplexStep().apply { observed = history.mapTo(mutableSetOf()) { it.id } }
+        assertFalse(next.hasIncomingInput(session.duplexUnread.value, history))
+        val late = UIMessage.user("补一句")
+        assertTrue(session.appendDuplexInput(session.incarnation, late, true) { true })
+        assertTrue(next.hasIncomingInput(session.duplexUnread.value, session.state.value.currentMessages))
+        assertFalse(next.hasIncomingInput(setOf(Uuid.random()), session.state.value.currentMessages))
+    }
 }

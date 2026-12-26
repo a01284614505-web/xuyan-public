@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.ui.ReasoningType
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -38,6 +39,7 @@ class ChatCompletionsReasoningSummaryTest {
             """{"content":"Answer"}"""
         )
         assertEquals("Checking the result.", message.visibleReasoning())
+        assertEquals(ReasoningType.SUMMARY_TEXT, message.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoningType)
         assertEquals("Answer", message.answer())
     }
 
@@ -73,6 +75,50 @@ class ChatCompletionsReasoningSummaryTest {
         method.isAccessible = true
         val message = method.invoke(api, payload) as UIMessage
         assertEquals("Summary", message.visibleReasoning())
+        assertEquals(ReasoningType.SUMMARY_TEXT, message.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoningType)
         assertEquals("Answer", message.answer())
+    }
+
+    @Test
+    fun `metadata-only frames do not downgrade a public summary`() {
+        val message = stream(
+            """{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"Visible"}]}""",
+            """{"reasoning_details":[{"type":"reasoning.encrypted","index":1,"data":"opaque"}]}""",
+            """{"content":"Answer"}"""
+        )
+        val reasoning = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Visible", reasoning.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, reasoning.reasoningType)
+    }
+
+    @Test
+    fun `legacy duplicate of explicitly identified summary is not appended twice`() {
+        val message = stream(
+            """{"reasoning_content":"Visible","reasoning_details":[{"type":"reasoning.summary","summary":"Visible"}]}""",
+            """{"content":"Answer"}"""
+        )
+        val reasoning = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("Visible", reasoning.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, reasoning.reasoningType)
+    }
+
+    @Test
+    fun `legacy text is not misidentified as a public summary`() {
+        val message = stream(
+            """{"reasoning":"Provider text"}""",
+            """{"content":"Answer"}"""
+        )
+        assertEquals(ReasoningType.REASONING_TEXT, message.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoningType)
+    }
+
+    @Test
+    fun `mixed explicit raw and summary detail is not called a public summary`() {
+        val message = stream(
+            """{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"Raw"},{"type":"reasoning.summary","index":1,"summary":"Public"}]}""",
+            """{"content":"Answer"}"""
+        )
+        val reasoning = message.parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+        assertEquals("RawPublic", reasoning.reasoning)
+        assertEquals(ReasoningType.REASONING_TEXT, reasoning.reasoningType)
     }
 }
