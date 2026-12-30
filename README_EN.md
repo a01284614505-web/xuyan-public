@@ -144,6 +144,8 @@ See the [archived release workflow](docs/ci-workflows/xuyan-205-stability-releas
 
 ## Feature comparison with RikkaHub
 
+The [complete 102-item source-based feature comparison in the Chinese README](README.md#与-rikkahub-原版的功能对照) also covers detailed compatibility improvements, import formats, GPT-Live, persistent reasoning, media generation and UI refinements. The following table summarizes the main areas.
+
 Xuyan builds on RikkaHub 3.3.1 and also references 3.5.0. This table summarizes Xuyan's additions and improvements through **4.0 Beta 2 (208 worldbook hotfix)** alongside corresponding upstream features.
 
 | Feature | RikkaHub (3.3.1 / 3.5.0) | Xuyan additions and improvements |
