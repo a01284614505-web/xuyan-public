@@ -34,3 +34,10 @@ JDK 21、仓库 Gradle Wrapper、Android SDK 平台 37.2、Build Tools 37.0.0、
 - BetterText 等 Gradle 依赖的准确版本见 [版本目录](../gradle/libs.versions.toml)，BetterText 对应源：[上游](https://github.com/re-ovo/bettertext)。
 
 原生打包的字体、工具与现有资源原样保留，详见 [204 对应源码](CORRESPONDING-SOURCE-204.md) 与 [205 对应源码](CORRESPONDING-SOURCE-205.md)。不将候选测试结果表述为全部兼容或独立原始商标授权。
+
+
+### 补充源码验收与真机边界（2026-12-30）
+
+对同一产品修复源码的额外回归执行了 2031 项 JVM 测试：2029 通过、0 失败/错误、2 既有跳过；两项世界书回归均通过。浏览器专项 Node 16/16 通过，Chrome 窄/宽屏（320/341/411/600）与只读、静态连接检查通过。额外设备任务取消、未签名新包，因此这不是新的 APK 或 Android 实测通过结论。
+
+新的闪退报告所附 R8 map ID 前缀为 `8d472f02…`，与原始 208 APK 的 DEX 匹配，而本热修 APK 的对应 ID 前缀为 `49b545f5…`。该报告来自原始 208 代码或旧日志，尚不能确认热修包真机表现。两包 versionCode 均为 208；请核对文件名与 SHA-256，热修真实设备验收仍未完成。
