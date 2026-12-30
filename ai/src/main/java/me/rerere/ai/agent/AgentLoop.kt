@@ -126,6 +126,9 @@ internal class AgentLoop(
             val retry = generateOnce()
             generated = if (retry.hasOutputAfter(base.parts.size)) retry else firstAttempt
         }
+        check(generated.parts.drop(base.parts.size).none {
+            it is UIMessagePart.ServerTool && it.status == me.rerere.ai.ui.ServerToolStatus.IN_PROGRESS
+        }) { "Server tool result was interrupted" }
         check(!params.persistentReasoning || generated.parts.drop(base.parts.size).none { it is UIMessagePart.Tool }) {
             "Unexpected client tool call in single-request persistent reasoning; no tool was executed."
         }
@@ -150,12 +153,13 @@ internal class AgentLoop(
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
         val previousToolIds = base.getTools().mapTo(hashSetOf()) { it.toolCallId }
-        val stepStart = base.copy(usage = null, generationTimeMs = null)
+        val stepStart = base.copy(finishedAt = null, usage = null, generationTimeMs = null)
         return try {
             withRetry(if (params.persistentReasoning) RetryPolicy.NONE else request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
                 val handler = StreamChunkHandler(params.model)
+                val terminal = GenerationTerminal()
                 var attempt = stepStart
                 val requestMark = TimeSource.Monotonic.markNow()
                 val metrics = VisibleStreamMetrics()
@@ -173,14 +177,28 @@ internal class AgentLoop(
                         check(callId == null || callId !in previousToolIds) {
                             "Tool call ID reused across model steps. Previous tool results were preserved."
                         }
+                        terminal.beforeChunk()
+                        when (chunk) {
+                            is StreamChunk.ToolCallStart -> terminal.start(chunk.id)
+                            is StreamChunk.ToolCallDelta -> terminal.delta(chunk.id)
+                            is StreamChunk.ToolCallEnd -> terminal.end(chunk.id)
+                            is StreamChunk.Finish -> terminal.finish(chunk.finishReason,
+                                attempt.parts.drop(base.parts.size).any { it is UIMessagePart.Tool })
+                            else -> Unit
+                        }
                         metrics.observe(chunk, elapsed)
                         attempt = handler.handle(listOf(attempt), chunk).single()
                         check(!params.persistentReasoning || attempt.parts.drop(base.parts.size).none { it is UIMessagePart.Tool }) {
                             "Unexpected client tool call in single-request persistent reasoning; no tool was executed."
                         }
-                        preview(metrics.apply(attempt.withStepStats(base, metrics.generationDuration(elapsed)), base, elapsed), newPartsFrom = base.parts.size)
-                        check(!params.persistentReasoning || chunk !is StreamChunk.Finish || chunk.finishReason?.startsWith("incomplete:") != true) {
-                            "Persistent reasoning ended incomplete: ${(chunk as StreamChunk.Finish).finishReason}. No retry was made."
+                        // Only finishStep may publish a completed step, after collection succeeds.
+                        if (chunk !is StreamChunk.Finish) {
+                            // A saved preview may be resumed after a crash. Do not publish an executable
+                            // client call until the provider has committed the entire batch.
+                            val visible = attempt.copy(parts = attempt.parts.filterIndexed { index, part ->
+                                index < base.parts.size || part !is UIMessagePart.Tool
+                            })
+                            preview(metrics.apply(visible.withStepStats(base, metrics.generationDuration(elapsed)), base, elapsed), newPartsFrom = base.parts.size)
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -188,6 +206,11 @@ internal class AgentLoop(
                         // 合并失败或下游处理失败都不是网络故障，不能重放模型请求
                         throw StreamChunkHandlingException(e)
                     }
+                }
+                try {
+                    terminal.requireFinished()
+                } catch (e: IllegalStateException) {
+                    throw StreamChunkHandlingException(e)
                 }
                 requestMark.elapsedNow().let { elapsed ->
                     metrics.apply(attempt.withStepStats(base, metrics.generationDuration(elapsed)), base, elapsed)
@@ -209,10 +232,12 @@ internal class AgentLoop(
             requestMark = TimeSource.Monotonic.markNow()
             request.provider.generateText(request.providerSetting, messages, params)
         }
+        GenerationTerminal().finish(result.finishReason, result.message.getTools().isNotEmpty())
         val requestTime = requestMark.elapsedNow()
         // 和流式一样只追加 part，不并进之前步骤的文本或推理里，否则 newPartsFrom 之后就不全是这一步的内容了。
         // 一次请求只有一份 usage；没有返回时保持为空，累加时沿用之前步骤的统计
         val generated = base.copy(
+            finishedAt = null,
             parts = base.parts + result.message.parts,
             annotations = result.message.annotations.ifEmpty { base.annotations },
             modelId = params.model.id,

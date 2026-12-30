@@ -30,8 +30,8 @@ internal fun attachmentReader(deferred: DeferredAttachmentContext) = Tool(
     execute = { arguments ->
         val args = arguments.jsonObject
         val id = args["id"]?.jsonPrimitive?.content.orEmpty()
-        val offset = args["offset"]?.jsonPrimitive?.intOrNull ?: 0
-        val limit = args["limit"]?.jsonPrimitive?.intOrNull ?: DeferredAttachmentContext.MAX_PAGE_CHARACTERS
+        val offset = if ("offset" in args) args["offset"]?.jsonPrimitive?.intOrNull ?: -1 else 0
+        val limit = if ("limit" in args) args["limit"]?.jsonPrimitive?.intOrNull ?: -1 else DeferredAttachmentContext.MAX_PAGE_CHARACTERS
         withContext(Dispatchers.IO) { deferred.read(id, offset, limit) }
     }
 )

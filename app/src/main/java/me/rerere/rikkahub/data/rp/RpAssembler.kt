@@ -64,6 +64,18 @@ object RpAssembler {
 
     data class Result(val messages: List<UIMessage>, val warnings: List<String>, val sources: List<String> = messages.map { "当前历史" }, val projection: String? = null, val worldBudget: WorldBudgetUsage? = null, val presetMacroValues: Map<String, String>? = null)
 
+    /** The RP editor displays a local diagnostic before saving. Invalid restored
+     * request rules must be reported without throwing from the Compose tree.
+     * This is not a fallback for a real request: actual generation still fails closed. */
+    internal fun compatibilityReportWarnings(config: RpConfig, worldContextTokens: Int? = null): List<String> =
+        try {
+            assemble(config, emptyList(), worldContextTokens = worldContextTokens).warnings
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            listOf("请求组装检查未完成：${error.message.orEmpty().take(300)}；请检查 RP 设置后重试")
+        }
+
     fun assemble(config: RpConfig, history: List<UIMessage>, mvuHistory: List<UIMessage> = history, worldContextTokens: Int? = null, worldTrigger: String = "normal"): Result {
         val warnings = linkedSetOf<String>()
         val preset = config.preset ?: basicRpPreset()

@@ -11,6 +11,39 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MemoryRepositoryTest {
+    @Test fun previewDoesNotWriteAndConflictsCannotOverwriteOrResurrect() = runBlocking {
+        val existing = create("/profile.md", "local")
+        val archived = create("/old.md", "archived")
+        repository.archiveFile(assistant, archived.path, archived.version)
+        val bytes = MemoryArchive.encode(listOf(
+            MemoryFile(existing.path, "foreign", 0), MemoryFile(archived.path, "foreign", 0),
+            MemoryFile("/a.md", "A", 0), MemoryFile("/b.md", "B", 0),
+        ))
+        val plan = repository.previewImport(assistant, bytes)
+        assertEquals(listOf("/a.md", "/b.md"), plan.additions.map { it.path })
+        assertEquals(listOf(existing), repository.getFiles(assistant))
+        create("/b.md", "concurrent")
+        assertTrue(runCatching { repository.importNew(plan) { it() } }.isFailure)
+        assertEquals(null, repository.getFile(assistant, "/a.md"))
+        val refreshed = repository.previewImport(assistant, bytes)
+        repository.importNew(refreshed) { it() }
+        assertTrue(runCatching { repository.importNew(refreshed) { it() } }.isFailure)
+        assertEquals("A", repository.getFile(assistant, "/a.md")?.content)
+        assertEquals("concurrent", repository.getFile(assistant, "/b.md")?.content)
+        assertEquals("local", repository.getFile(assistant, existing.path)?.content)
+        assertEquals(null, repository.getFile(assistant, archived.path))
+        assertTrue(repository.getFiles("other").isEmpty())
+        assertTrue(runCatching { repository.previewImport(MemoryRepository.GLOBAL_MEMORY_ID, bytes) }.isFailure)
+    }
+
+    @Test fun invalidArchiveIsRejectedAsAWhole() {
+        val file = MemoryFile("/a.md", "A", 0)
+        assertTrue(runCatching { MemoryArchive.decode(MemoryArchive.encode(listOf(file, file))) }.isFailure)
+        assertTrue(runCatching { MemoryArchive.encode(listOf(file.copy(path = "/../a.md"))) }.isFailure)
+        assertTrue(runCatching { MemoryArchive.encode(listOf(file.copy(content = "界".repeat(20000)))) }.isFailure)
+        assertTrue(runCatching { MemoryArchive.read(ByteArray(MemoryArchive.LIMIT + 1).inputStream()) }.isFailure)
+    }
+
     private fun MemoryWriteResult.afterRemoval(): String {
         val file = checkNotNull((this as MemoryWriteResult.Success).file)
         assertTrue(checkNotNull(file.metadataOrNull?.exclusion).at > 0)

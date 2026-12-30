@@ -7,6 +7,42 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ComposerDraftStoreTest {
+    @Test fun pendingQuoteSurvivesRestartAndCannotFollowAnIdenticalMessageIntoAnotherChat() {
+        val original = me.rerere.ai.ui.UIMessage.user("line one\nline two")
+        val node = me.rerere.rikkahub.data.model.MessageNode(messages = listOf(original), selectIndex = 0)
+        val chat = me.rerere.rikkahub.data.model.Conversation(assistantId = Uuid.random(), messageNodes = listOf(node))
+        val quote = checkNotNull(ReplyQuote.from(chat, original))
+        val draft = ComposerDraft("reply", quote = quote)
+        val db = MemoryStorage()
+        assertTrue(ComposerDraftStore(db).beginSubmission(chat.id, Uuid.random(), draft))
+        val recovered = ComposerDraftStore(db).recover(chat.id, emptySet(), ComposerDraft())
+        assertEquals(draft, recovered)
+        val input = listOf(UIMessagePart.Text(recovered.text), UIMessagePart.Image("file:///demo.png"))
+        val secondStore = ComposerDraftStore(MemoryStorage())
+        val pending = Uuid.random()
+        assertTrue(secondStore.beginSubmission(chat.id, pending, draft))
+        secondStore.failSubmission(chat.id, pending)
+        val merged = secondStore.recover(chat.id, emptySet(), ComposerDraft("new"))
+        assertEquals("reply\n\nnew", merged.text)
+        assertEquals(quote, merged.quote)
+        val alternate = node.copy(messages = listOf(original, original.copy(id = Uuid.random())), selectIndex = 1)
+        assertNull(merged.quote!!.resolve(chat.copy(messageNodes = listOf(alternate)), listOf(UIMessagePart.Text(merged.text))))
+        assertNull(merged.quote!!.resolve(chat.copy(messageNodes = emptyList()), listOf(UIMessagePart.Text(merged.text))))
+        val restored = checkNotNull(recovered.quote)
+        assertEquals(listOf(UIMessagePart.Text("回复以下引用：\n> line one\n> line two\n\nreply"), input.last()),
+            restored.resolve(chat, input))
+        val outgoing = original.copy(id = Uuid.random(), parts = checkNotNull(restored.resolve(chat, input)))
+        val history = listOf(original, outgoing)
+        val projection = me.rerere.ai.provider.DeferredAttachmentContext(
+            java.io.File("."), chat.id, chat.assistantId, false, false
+        ).project(history, history)
+        assertEquals(restored.render("reply"), (projection.last().parts.first() as UIMessagePart.Text).text)
+        assertNull(restored.resolve(chat.copy(id = Uuid.random()), input))
+        assertNull(restored.resolve(chat.copy(messageNodes = emptyList()), input))
+        val changed = node.copy(messages = listOf(original.copy(parts = listOf(UIMessagePart.Text("changed")))))
+        assertNull(restored.resolve(chat.copy(messageNodes = listOf(changed)), input))
+    }
+
     private class MemoryStorage : DraftStorage {
         private val records = mutableMapOf<String, String>()
         override fun read(key: String) = records[key]

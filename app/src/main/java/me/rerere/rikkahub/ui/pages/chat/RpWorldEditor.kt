@@ -37,7 +37,7 @@ internal fun RpWorldEditor(config: RpConfig, pick: Boolean, picked: () -> Unit, 
     var limits by remember { mutableStateOf(false) }
     var reorderBasis by remember { mutableStateOf<RpWorld?>(null) }
     var rules by remember { mutableStateOf<Int?>(null) }
-    fun load(block: () -> Pair<WorldDraft, String>) {
+    fun load(cardBound: Boolean = false, block: () -> Pair<WorldDraft, String>) {
         if (busy) return
         val before = config
         pending = null
@@ -46,7 +46,9 @@ internal fun RpWorldEditor(config: RpConfig, pick: Boolean, picked: () -> Unit, 
         scope.launch {
             try {
                 val (report, summary) = withContext(Dispatchers.IO) { block() }
-                if (latest == before) pending = RpImportConfirmation(report to summary, before)
+                if (latest == before) pending = RpImportConfirmation(
+                    report.copy(book = report.book.copy(cardBound = cardBound)) to summary, before,
+                )
                 else importError = "草稿已改变，请重新选择世界书"
             } catch (e: CancellationException) {
                 throw e
@@ -108,7 +110,7 @@ internal fun RpWorldEditor(config: RpConfig, pick: Boolean, picked: () -> Unit, 
                 config.card?.let { card -> card.embeddedBook?.let { json ->
                     DropdownMenuItem(text = { Text("读取卡内世界书") }, onClick = {
                         bookMenu = false
-                        load { WorldImporter.parseForBinding(json, "内嵌 · ${card.profile.character}") to "所选角色卡的内嵌世界书；其他附件不导入。" }
+                        load(cardBound = true) { WorldImporter.parseForBinding(json, "内嵌 · ${card.profile.character}") to "所选角色卡的内嵌世界书；其他附件不导入。" }
                     })
                 } }
                 if (book != null) {

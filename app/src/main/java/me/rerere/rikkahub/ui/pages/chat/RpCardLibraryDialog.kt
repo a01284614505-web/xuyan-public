@@ -168,7 +168,11 @@ internal fun RpCardLibraryDialog(
                             }
                         }
                         if (reportsExpanded) itemsIndexed(reports) { index, result ->
-                            val status = stringResource(when (result.status) {
+                            val status = if (result.status == CardStatus.INVALID) stringResource(
+                                R.string.rp_lib_invalid,
+                                RpCardImporter.MAX_JSON_BYTES / (1024 * 1024),
+                                RpCardImporter.MAX_FILE_BYTES / (1024 * 1024),
+                            ) else stringResource(when (result.status) {
                                 CardStatus.ADDED -> R.string.rp_lib_added
                                 CardStatus.DUPLICATE -> R.string.rp_lib_duplicate
                                 CardStatus.INVALID -> R.string.rp_lib_invalid

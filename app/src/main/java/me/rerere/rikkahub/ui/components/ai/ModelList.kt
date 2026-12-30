@@ -154,8 +154,9 @@ fun rememberModelListState(
     modelId: Uuid?,
     providers: List<ProviderSetting>,
     type: ModelType,
+    ownerKey: Any? = null,
 ): ModelListState {
-    return remember {
+    return remember(ownerKey) {
         ModelListState(
             modelId = modelId,
             providers = providers,

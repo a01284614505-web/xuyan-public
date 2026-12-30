@@ -28,6 +28,8 @@ data class RpTavernScript(
     val sourceEnabled: Boolean = false,
     val sourceFormat: String = "tavern-helper",
     val blockedReasons: List<String> = emptyList(),
+    // Bound to the granting conversation. Copying/importing the script never grants it elsewhere.
+    val presetEditConversation: String? = null,
 )
 
 /** Only a saved, explicitly enabled RP conversation may expose scripts to the runtime. */
@@ -44,7 +46,8 @@ fun RpConfig.enabledTavernScripts(): List<RpTavernScript> =
  */
 object RpTavernImporter {
     const val MAX_PACKAGE_BYTES = 1024 * 1024
-    const val MAX_SOURCE_BYTES = 64 * 1024
+    // Individual source is bounded separately from package, aggregate and execution budgets.
+    const val MAX_SOURCE_BYTES = 256 * 1024
     const val MAX_DATA_BYTES = 32 * 1024
     const val MAX_SCRIPTS = 32
     const val MAX_BUTTONS = 24
@@ -53,6 +56,18 @@ object RpTavernImporter {
     private const val MAX_DEPTH = 48
 
     private fun bytes(value: String) = value.toByteArray(Charsets.UTF_8).size
+
+    private fun scriptLabel(name: String) = "脚本“" + name.take(128).filterNot(Char::isISOControl) + "”"
+
+    /** Exact UTF-8 budget used by import, durable registry and runtime; never execute source here. */
+    internal fun validateSource(content: String, name: String): Int {
+        val size = bytes(content)
+        require(content.isNotBlank()) { "${scriptLabel(name)}：源码为空" }
+        require(size <= MAX_SOURCE_BYTES) {
+            "${scriptLabel(name)}：源码 $size 字节，超过每个脚本上限 $MAX_SOURCE_BYTES 字节（${MAX_SOURCE_BYTES / 1024} KiB）"
+        }
+        return size
+    }
 
     /** Check nesting before JSON decoding: never trust an unbounded recursive parser. */
     private fun checkDepth(text: String) {
@@ -116,7 +131,7 @@ object RpTavernImporter {
 
     /** Append without silently replacing existing scripts or reusing source IDs. */
     fun append(current: List<RpTavernScript>, incoming: List<RpTavernScript>): List<RpTavernScript> {
-        val incomingDisabled = incoming.map { it.copy(id = UUID.randomUUID().toString(), enabled = false) }
+        val incomingDisabled = incoming.map { it.copy(id = UUID.randomUUID().toString(), enabled = false, presetEditConversation = null) }
         return (current + incomingDisabled).also(::validateRegistry)
     }
 
@@ -125,17 +140,20 @@ object RpTavernImporter {
         require(scripts.map { it.id }.distinct().size == scripts.size) { "脚本本地 ID 冲突" }
         var total = 0L
         scripts.forEach { script ->
-            val contentSize = bytes(script.content)
-            val dataSize = bytes(script.data.toString())
+            val label = scriptLabel(script.name)
             require(script.id.length in 1..256 && script.name.length in 1..128 &&
-                contentSize in 1..MAX_SOURCE_BYTES && dataSize <= MAX_DATA_BYTES &&
                 script.info.length <= 4096
-            ) { "脚本定义超过支持范围" }
+            ) { "$label：脚本定义超过支持范围" }
+            val contentSize = validateSource(script.content, script.name)
+            val dataSize = bytes(script.data.toString())
+            require(dataSize <= MAX_DATA_BYTES) { "$label：脚本数据 $dataSize 字节，超过 $MAX_DATA_BYTES 字节上限" }
             validateButtonNames(script.buttons.map { it.name })
             total += contentSize + dataSize + bytes(script.name) + bytes(script.info) +
                 script.buttons.sumOf { bytes(it.name).toLong() }
+            require(total <= MAX_TOTAL_BYTES) {
+                "$label：加入后此对话脚本源码、数据、名称、说明及按钮合计 $total 字节，超过 $MAX_TOTAL_BYTES 字节（512 KiB）；整批未导入"
+            }
         }
-        require(total <= MAX_TOTAL_BYTES) { "此对话脚本源代码和数据合计不能超过 512 KiB" }
     }
 
     internal fun isValidButtonName(name: String): Boolean =
@@ -168,9 +186,9 @@ object RpTavernImporter {
     private fun readScript(raw: JsonObject, warnings: MutableList<String>): RpTavernScript {
         require(raw.str("type") == null || raw.str("type") == "script") { "不支持此脚本项目类型" }
         val obj = (raw["value"] as? JsonObject)?.takeIf { raw.str("type") == "script" } ?: raw
-        val content = obj.str("content") ?: error("脚本缺少 content")
-        require(content.isNotBlank() && bytes(content) <= MAX_SOURCE_BYTES) { "脚本为空或超过 64 KiB" }
         val name = boundedName(obj.str("name"), "未命名脚本")
+        val content = obj.str("content") ?: error("${scriptLabel(name)}：缺少 content")
+        validateSource(content, name)
         val button = obj["button"]?.let { it as? JsonObject ?: error("button 应为对象") }
         val buttonValues = button?.get("buttons") ?: obj["buttons"] ?: JsonArray(emptyList())
         val array = buttonValues as? JsonArray ?: error("buttons 应为数组")

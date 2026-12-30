@@ -37,7 +37,7 @@ class StoryMobileUiTest {
                 preset = basicRpPreset(),
                 card = oldCard,
                 profile = oldCard.profile.copy(user = "user", persona = "persona"),
-                world = RpWorld("bound", emptyList(), enabled = true),
+                world = RpWorld("bound", emptyList(), enabled = true, cardBound = false),
                 extensions = RpExtensions(askUserConversation = "session", presetSampling = true,
                     bindings = mapOf("key" to "value"), repliesEnabled = true),
                 requestBudgetOverride = 48000,

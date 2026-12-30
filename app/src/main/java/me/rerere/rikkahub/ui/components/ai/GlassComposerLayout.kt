@@ -35,3 +35,13 @@ internal fun composerMaxLines(availableHeightDp: Float, fontScale: Float): Int {
     val budget = (height * 0.42f - 32f).coerceAtLeast(0f)
     return (budget / (24f * scale)).toInt().coerceIn(1, 12)
 }
+
+/** Choose a one-row strip only when the measured unwrapped text actually fits beside
+ * the full-sized controls. The deduction is TextField content padding plus a small
+ * measurement margin; measuring at the narrow width avoids width/line-count oscillation.
+ */
+internal fun composerInlineFits(widthDp: Float, measuredTextDp: Float, controlCount: Int, mustExpand: Boolean): Boolean {
+    if (mustExpand || !widthDp.isFinite() || !measuredTextDp.isFinite() || measuredTextDp < 0f || controlCount !in 1..3) return false
+    val editorWidth = widthDp - controlCount * 48f
+    return editorWidth >= 104f && measuredTextDp + 40f <= editorWidth
+}

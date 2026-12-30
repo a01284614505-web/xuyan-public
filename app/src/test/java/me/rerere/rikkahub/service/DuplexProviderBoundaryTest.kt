@@ -39,7 +39,7 @@ class DuplexProviderBoundaryTest {
             params: TextGenerationParams): TextGenerationResult {
             requests += messages
             val reply = if (requests.size == 1) first else UIMessage.assistant("follow-up")
-            return TextGenerationResult(id = "request-${requests.size}", model = model.modelId, message = reply)
+            return TextGenerationResult(id = "request-${requests.size}", model = model.modelId, message = reply, finishReason = "stop")
         }
         override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>,
             params: TextGenerationParams): Flow<StreamChunk> = emptyFlow()

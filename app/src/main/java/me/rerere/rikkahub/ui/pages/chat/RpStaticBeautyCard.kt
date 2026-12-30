@@ -2,6 +2,8 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import android.graphics.Canvas
 import android.view.ViewGroup
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -25,13 +27,17 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import me.rerere.rikkahub.data.rp.RpStaticBeauty
+import me.rerere.rikkahub.data.rp.TavernMobileViewport
+import me.rerere.rikkahub.data.rp.TavernBrowserMessage
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import java.util.Locale
 
@@ -65,9 +71,20 @@ private fun releaseBeautyWebView(holder: FrameLayout, view: WebView, rendererGon
 @Suppress("DEPRECATION") // Explicitly deny legacy file-origin capabilities on older Android.
 internal fun RpStaticBeautyCard(encoded: String, modifier: Modifier = Modifier) {
     var full by remember(encoded) { mutableStateOf(false) }
+    var expanded by remember(encoded) { mutableStateOf(false) }
+    var contentHeight by remember(encoded) { mutableIntStateOf(84) }
+    val window=LocalWindowInfo.current.containerDpSize.height.value
+    val height=TavernMobileViewport.height(window,contentHeight,expanded)
     Column(modifier.fillMaxWidth()) {
-        if (!full) RpStaticBeautyBody(encoded, Modifier.fillMaxWidth(), false)
-        TextButton(onClick = { full = true }) { Text("展开静态卡片") }
+        if (!full) RpStaticBeautyBody(encoded,Modifier.fillMaxWidth().height(height.dp),false,
+            onHeight={contentHeight=it})
+        // Compact badges/cards don't get an unnecessary permanent Expand button.
+        if(contentHeight>height||expanded){
+            androidx.compose.foundation.layout.Row{
+                TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起" else "展开阅读")}
+                if(expanded&&contentHeight>height)TextButton(onClick={full=true}){Text("全屏")}
+            }
+        }
     }
     if (full) Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(0.95f), shape = MaterialTheme.shapes.large) {
@@ -81,7 +98,7 @@ internal fun RpStaticBeautyCard(encoded: String, modifier: Modifier = Modifier) 
 
 @Composable
 @Suppress("DEPRECATION")
-private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolean) {
+private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolean, onHeight: (Int)->Unit = {}) {
     val dark = LocalDarkMode.current
     val colors = MaterialTheme.colorScheme
     val foreground = colors.onSurface.toArgb().cssRgb()
@@ -91,7 +108,7 @@ private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolea
         fragment?.let { runCatching { RpStaticBeauty.document(it, foreground, background, dark) }.getOrNull() }
     }
     var error by remember(document) { mutableStateOf(false) }
-    var cardHeightDp by remember(document) { mutableIntStateOf(84) }
+    val reportHeight by rememberUpdatedState(onHeight)
     if (document == null || error) {
         Column(modifier.fillMaxWidth()) {
             Text("排版无法预览；可到 RP 设置 → 美化 暂停显示，查看原消息。", style = MaterialTheme.typography.bodySmall)
@@ -100,7 +117,7 @@ private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolea
     }
     key(document) {
         AndroidView(
-            modifier = if (full) modifier.fillMaxSize() else modifier.fillMaxWidth().height(cardHeightDp.dp),
+            modifier = if (full) modifier.fillMaxSize() else modifier.fillMaxWidth(),
             factory = { context ->
                 val holder = FrameLayout(context)
                 fun releaseFailedCreation() {
@@ -114,10 +131,10 @@ private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolea
                             super.onDraw(canvas)
                             // Native details expansion triggers redraw; CSS px corresponds
                             // to dp for the width=device-width viewport. Longer cards scroll.
-                            val measured = contentHeight.coerceIn(36, 480)
+                            val measured = contentHeight.coerceIn(1, 100000)
                             if (contentHeight > 0 && measured != lastReported) {
                                 lastReported = measured
-                                post { if (isAttachedToWindow && parent === holder) cardHeightDp = measured }
+                                post { if (isAttachedToWindow && parent === holder) reportHeight(measured) }
                             }
                         }
                     }
@@ -133,17 +150,32 @@ private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolea
                         settings.allowFileAccessFromFileURLs = false
                         settings.allowUniversalAccessFromFileURLs = false
                         settings.blockNetworkLoads = true
-                        settings.loadsImagesAutomatically = false
+                        settings.loadsImagesAutomatically = true // Only validated local raster data is retained; network remains denied.
                         settings.domStorageEnabled = false
                         settings.setGeolocationEnabled(false)
                         settings.setSupportMultipleWindows(false)
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
                         isVerticalScrollBarEnabled = true
+                        var x=0f;var y=0f;var lastY=0f
+                        val slop=ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+                        setOnTouchListener{v,event->
+                            when(event.actionMasked){
+                                MotionEvent.ACTION_DOWN->{x=event.x;y=event.y;lastY=event.y;v.parent?.requestDisallowInterceptTouchEvent(true)}
+                                MotionEvent.ACTION_MOVE->{
+                                    val step=event.y-lastY;lastY=event.y
+                                    val scroll=TavernBrowserMessage.Layout(contentHeight.coerceAtLeast(1),canScrollVertically(-1),canScrollVertically(1),false)
+                                    v.parent?.requestDisallowInterceptTouchEvent(TavernMobileViewport.keepTouchInPage(event.x-x,event.y-y,step,slop,scroll,v::canScrollVertically))
+                                }
+                                MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
+                            false
+                        }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                                WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
+                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                                if (RpStaticBeauty.isAllowedInlineRaster(request.url.toString())) null
+                                else WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                 releaseBeautyWebView(holder, view, rendererGone = true)
                                 error = true

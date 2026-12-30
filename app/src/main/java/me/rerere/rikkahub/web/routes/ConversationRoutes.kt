@@ -188,9 +188,10 @@ fun Route.conversationRoutes(
                 throw BadRequestException("Title must not be blank")
             }
 
-            conversationRepo.requireConversation(uuid)
+            val expected = conversationRepo.getConversationById(uuid)
+                ?: throw NotFoundException("Conversation not found")
 
-            chatService.updateTitle(uuid, title)
+            chatService.updateTitle(uuid, title, expected, requirePersisted = true)
             call.respond(HttpStatusCode.OK, mapOf("status" to "updated"))
         }
 

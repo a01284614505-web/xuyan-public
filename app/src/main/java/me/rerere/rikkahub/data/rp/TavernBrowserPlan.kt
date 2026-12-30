@@ -15,8 +15,13 @@ internal data class TavernBrowserPlan(
 ) {
     /** Data-only snapshot is not interpolated as executable script. */
     fun frame(data: JsonObject, session: String, interactive: Boolean, bootstrap: String): Map<String, TavernBrowserResource> {
-        val payload = JsonObject(data + mapOf("session" to JsonPrimitive(session), "interactive" to JsonPrimitive(interactive)))
-            .toString().encodeToByteArray()
+        val scoped = if (interactive) data else data - "preset" - "presetError"
+        val envelope = scoped + mapOf("session" to JsonPrimitive(session), "interactive" to JsonPrimitive(interactive))
+        var payload = JsonObject(envelope).toString().encodeToByteArray()
+        if (payload.size > 1_700_000 && "preset" in envelope) {
+            payload = JsonObject(envelope - "preset" + ("presetError" to JsonPrimitive("页面含预设数据超过 1.7 MB")))
+                .toString().encodeToByteArray()
+        }
         require(payload.size <= 1_700_000)
         val encoded = Base64.getEncoder().encodeToString(payload)
         val doc = Jsoup.parse(html)
@@ -55,6 +60,17 @@ internal object TavernBrowserPlanner {
             removed.remove()
         }
         doc.select("#xuyan-browser-data").remove()
+        // WebView otherwise defaults to a desktop-width layout viewport for pages without
+        // a meta viewport. Scope these low-specificity defaults to the opaque iframe; the
+        // author's own styles and responsive breakpoints still win.
+        doc.select("meta[name=viewport]").remove()
+        doc.head().prepend("""<meta name="viewport" content="width=device-width,initial-scale=1">
+<style id="xuyan-mobile-defaults">
+html{max-width:100%;overflow-x:auto}
+body{margin:0;overflow-wrap:anywhere;box-sizing:border-box}
+img,svg,video,canvas{max-width:100%;height:auto}
+input,select,textarea{max-width:100%;box-sizing:border-box}
+</style>""")
         val zodAssets = if (zod.isNullOrBlank()) emptyList() else listOf(
             TavernBrowserAsset(listOf("zod-global"), "Zod 4.1.11 本地 CJS", "MIT", TavernAssetKind.CLASSIC, zod, builtin = true),
             TavernBrowserAsset(listOf("zod","zod/v4","zod@4.1.11",

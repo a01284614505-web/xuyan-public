@@ -7,6 +7,8 @@ import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Tick01
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,11 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastForEach
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
@@ -93,6 +95,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
     }
     val navController = LocalNavController.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val compactList = assistantListCompact(LocalWindowInfo.current.containerDpSize.width.value)
 
     // 搜索关键词状态
     var searchQuery by remember { mutableStateOf("") }
@@ -143,9 +146,9 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(it)
-                .padding(top = 16.dp)
+                .padding(top = if (compactList) 8.dp else 16.dp)
                 .consumeWindowInsets(it),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compactList) 4.dp else 8.dp),
         ) {
             val lazyListState = rememberLazyListState()
             val isFiltering = selectedTagIds.isNotEmpty() || searchQuery.isNotBlank()
@@ -164,7 +167,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = if (compactList) 8.dp else 16.dp),
                 placeholder = { Text(stringResource(R.string.assistant_page_search_placeholder)) },
                 leadingIcon = {
                     Icon(HugeIcons.Search01, contentDescription = null)
@@ -191,6 +194,7 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                 settings = settings,
                 vm = vm,
                 selectedTagIds = selectedTagIds,
+                compact = compactList,
                 onUpdateSelectedTagIds = { ids ->
                     selectedTagIds = ids
                 }
@@ -200,8 +204,8 @@ fun AssistantPage(vm: AssistantVM = koinViewModel()) {
                 modifier = Modifier
                     .fillMaxSize()
                     .imePadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(start = if (compactList) 8.dp else 16.dp, end = if (compactList) 8.dp else 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactList) 4.dp else 8.dp),
                 state = lazyListState,
             ) {
                 items(filteredAssistants, key = { assistant -> assistant.id }) { assistant ->
@@ -291,6 +295,7 @@ private fun AssistantTagsFilterRow(
     settings: Settings,
     vm: AssistantVM,
     selectedTagIds: Set<Uuid>,
+    compact: Boolean,
     onUpdateSelectedTagIds: (Set<Uuid>) -> Unit
 ) {
     if (settings.assistantTags.isNotEmpty()) {
@@ -303,8 +308,8 @@ private fun AssistantTagsFilterRow(
         }
 
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 16.dp),
             state = tagsListState
         ) {
             items(items = settings.assistantTags, key = { tag -> tag.id }) { tag ->
@@ -326,7 +331,7 @@ private fun AssistantTagsFilterRow(
                                 )
                             },
                             label = {
-                                Text(tag.name)
+                                Text(tag.name, maxLines = 1, softWrap = false)
                             },
                             selected = tag.id in selectedTagIds,
                             leadingIcon = if (tag.id in selectedTagIds) {
@@ -421,6 +426,8 @@ private fun AssistantItem(
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val compact = assistantListCompact(LocalWindowInfo.current.containerDpSize.width.value)
+    val visibleTags = assistant.tags.mapNotNull { tagId -> settings.assistantTags.find { it.id == tagId } }
     Card(
         modifier = modifier.fillMaxWidth(),
         onClick = onEdit,
@@ -432,8 +439,8 @@ private fun AssistantItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 12.dp, end = 4.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(start = if (compact) 8.dp else 16.dp, top = if (compact) 6.dp else 12.dp, end = 4.dp, bottom = if (compact) 6.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             UIAvatar(
@@ -446,7 +453,7 @@ private fun AssistantItem(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
             ) {
 
                 Text(
@@ -456,37 +463,32 @@ private fun AssistantItem(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (assistant.enableMemory) {
-                        Tag(type = TagType.SUCCESS) {
-                            Text(stringResource(R.string.assistant_page_memory_count, memories.size))
+                if (assistant.enableMemory || visibleTags.isNotEmpty()) {
+                    // A single horizontally scrollable strip leaves the name in its own row.
+                    // All assigned labels remain reachable instead of a non-interactive +N.
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (assistant.enableMemory) {
+                            Tag(type = TagType.SUCCESS) {
+                                Text(stringResource(R.string.assistant_page_memory_count, memories.size), maxLines = 1)
+                            }
                         }
-                    }
-
-                    if (assistant.tags.isNotEmpty()) {
-                        assistant.tags.take(2).fastForEach { tagId ->
-                            val tag = settings.assistantTags.find { it.id == tagId }
-                                ?: return@fastForEach
+                        visibleTags.forEach { tag ->
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.tertiaryContainer,
                             ) {
                                 Text(
                                     text = tag.name,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = if (compact) 5.dp else 8.dp, vertical = 2.dp),
                                     style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
-                        }
-                        if (assistant.tags.size > 2) {
-                            Text(
-                                text = "+${assistant.tags.size - 2}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -511,3 +513,6 @@ private fun AssistantItem(
         }
     }
 }
+
+/** Narrow phone spacing only; keep the normal tablet and wider-phone density. */
+internal fun assistantListCompact(widthDp: Float): Boolean = widthDp.isFinite() && widthDp in 1f..<400f

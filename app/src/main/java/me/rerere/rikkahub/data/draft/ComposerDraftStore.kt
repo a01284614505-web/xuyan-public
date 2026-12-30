@@ -15,8 +15,9 @@ import kotlin.uuid.Uuid
 data class ComposerDraft(
     val text: String = "",
     val attachments: List<UIMessagePart> = emptyList(),
+    val quote: ReplyQuote? = null,
 ) {
-    val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty()
+    val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty() && quote == null
 
     companion object {
         fun fromParts(parts: List<UIMessagePart>) = ComposerDraft(
@@ -191,10 +192,17 @@ class ComposerDraftStore internal constructor(
                 (key to it.messageId) in runtime.failed ||
                     persistedMessageIds.none { id -> id.toString() == it.messageId }
             }.map { it.content }
-            val merged = if (recovered.isEmpty()) current else ComposerDraft(
-                text = (recovered + current).map { it.text }.filter { it.isNotEmpty() }.joinToString("\n\n"),
-                attachments = (recovered + current).flatMap { it.attachments },
-            )
+            val merged = when {
+                recovered.isEmpty() -> current
+                current.isEmpty && recovered.size == 1 -> recovered.single()
+                else -> ComposerDraft(
+                    text = (recovered + current).map { it.text }.filter { it.isNotEmpty() }.joinToString("\n\n"),
+                    // The editor supports one source. Discard conflicting references, never flatten them.
+                    quote = (recovered + current).mapNotNull { it.quote }.distinct().singleOrNull()
+                        ?.takeIf { it.conversation == key },
+                    attachments = (recovered + current).flatMap { it.attachments },
+                )
+            }
             if (write(key, ComposerDraftRecord(merged, live), true)) {
                 settled.forEach { runtime.failed -= key to it.messageId }
                 merged

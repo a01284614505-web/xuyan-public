@@ -74,6 +74,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -154,8 +158,17 @@ fun ChatInput(
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
+    fullscreenRequested: Boolean = false,
+    onFullscreenRequestConsumed: () -> Unit = {},
+    metadataTargetKey: Any? = null,
 ) {
     var isFullScreen by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreenRequested) {
+        if (fullscreenRequested) {
+            isFullScreen = true
+            onFullscreenRequestConsumed()
+        }
+    }
     val quickMessages = remember(settings.quickMessages, assistant.quickMessageIds) {
         settings.getQuickMessagesOfAssistant(assistant)
     }
@@ -184,6 +197,7 @@ fun ChatInput(
         modelId = chatModel?.id,
         providers = settings.providers,
         type = ModelType.CHAT,
+        ownerKey = metadataTargetKey,
     )
 
     fun sendMessage() {
@@ -277,6 +291,9 @@ fun ChatInput(
     if (loading || asrState.isRecording) KeepScreenOn()
 
     // 底部渐变遮罩：从输入区顶部一直过渡到屏幕底部（键盘弹出时到键盘上沿），避免消息透到系统导航栏
+    val narrowWindow = LocalWindowInfo.current.containerDpSize.width < 600.dp
+    val textMeasurer = rememberTextMeasurer()
+    val composerTextStyle = MaterialTheme.typography.bodyLarge
     val scrimColor = MaterialTheme.colorScheme.background
     val imeInsets = WindowInsets.ime
     Surface(
@@ -294,8 +311,8 @@ fun ChatInput(
             modifier = modifier
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = if (reading.active) 12.dp else 8.dp)
-                .padding(bottom = 8.dp),
+                .padding(horizontal = if (narrowWindow) 8.dp else if (reading.active) 12.dp else 8.dp)
+                .padding(bottom = if (narrowWindow) 4.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             MessageQueuePanel(
@@ -338,9 +355,29 @@ fun ChatInput(
                         },
                         fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale,
                     )
+                    val draftText = state.textContent.text.toString()
+                    val density = LocalDensity.current
+                    val showMic = if (reading.glass) layout.showMicrophone
+                        else !voiceState.isActive && (asrState.isAvailable || asrState.isRecording)
+                    val explicitStop = loading && !state.isEmpty()
+                    val outerPadding = if (narrowWindow) 4.dp else 8.dp
+                    val measuredTextDp = if (draftText.length > 512 || draftText.contains('\n') || draftText.contains('\r'))
+                        Float.POSITIVE_INFINITY
+                    else with(density) {
+                        textMeasurer.measure(AnnotatedString(draftText), style = composerTextStyle,
+                            softWrap = false, maxLines = 1).size.width.toDp().value
+                    }
+                    val inline = narrowWindow && composerInlineFits(
+                        widthDp = maxWidth.value - 2 * outerPadding.value,
+                        measuredTextDp = measuredTextDp,
+                        controlCount = 2 + (if (showMic || asrState.isAvailable) 1 else 0),
+                        mustExpand = state.isEditing() || state.messageContent.isNotEmpty() ||
+                            voiceState.phase != VoicePhase.Off || asrState.isRecording ||
+                            explicitStop || quickMessages.isNotEmpty() || runningBackgroundTasks > 0,
+                    )
                     val compactGlass = reading.glass && layout.densePadding
                 Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = if (compactGlass) 2.dp else 4.dp),
+                    modifier = Modifier.padding(horizontal = outerPadding, vertical = if (narrowWindow || compactGlass) 2.dp else 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (voiceState.phase != VoicePhase.Off) {
@@ -357,18 +394,26 @@ fun ChatInput(
                         MediaFileInputRow(state = state)
                     }
 
-                    TextInputRow(
-                        state = state,
-                        completionProviders = completionProviders,
-                        onSendMessage = { sendMessage() },
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+
+                    // Keep the editor in the same composition slot as its width changes. The
+                    // short strip becomes a full-width editor + bottom toolbar before text wraps
+                    // in the strip; never relocate the editor or its focus/selection state.
+                    ComposerActionLayout(
+                        inline = inline,
+                        editor = {
+                            TextInputRow(
+                                state = state,
+                                completionProviders = completionProviders,
+                                onSendMessage = { sendMessage() },
+                                compact = inline,
+                            )
+                        },
+                        leading = {
+                            Row(
+                                modifier = if (inline) Modifier else Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                         if (reading.glass) {
                             IconButton(onClick = onMoreClick) {
                                 Icon(HugeIcons.Add01, stringResource(R.string.more_options))
@@ -378,6 +423,8 @@ fun ChatInput(
                                 Icon(HugeIcons.Add01, stringResource(R.string.more_options))
                             }
                         }
+
+                                if (!inline) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
@@ -422,13 +469,15 @@ fun ChatInput(
                                     }
                                     // Reasoning
                                     if (!reading.glass && chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
-                                        ReasoningButton(
-                                            reasoningLevel = assistant.reasoningLevel,
-                                            onUpdateReasoningLevel = {
-                                                onUpdateAssistant(assistant.copy(reasoningLevel = it))
-                                            },
-                                            onlyIcon = true,
-                                        )
+                                        androidx.compose.runtime.key(metadataTargetKey) {
+                                            ReasoningButton(
+                                                reasoningLevel = assistant.reasoningLevel,
+                                                onUpdateReasoningLevel = {
+                                                    onUpdateAssistant(assistant.copy(reasoningLevel = it))
+                                                },
+                                                onlyIcon = true,
+                                            )
+                                        }
                                     }
                                     if (runningBackgroundTasks > 0) {
                                         BackgroundTasksButton(running = runningBackgroundTasks, onClick = onShowBackgroundTasks)
@@ -436,6 +485,19 @@ fun ChatInput(
                                 }
                             }
                         }
+                                }
+                            }
+                        },
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (explicitStop) {
+                                    IconButton(onClick = onCancelClick, modifier = Modifier.testTag("chat_stop_with_draft")) {
+                                        Icon(HugeIcons.Cancel01, stringResource(R.string.chat_delivery_stop))
+                                    }
+                                }
                         if (reading.glass) {
                             if (layout.showMicrophone) MicrophoneControl()
                             SendControl(layout.showSend)
@@ -443,7 +505,9 @@ fun ChatInput(
                             if (!voiceState.isActive && (asrState.isAvailable || asrState.isRecording)) MicrophoneControl()
                             SendControl(!asrState.isRecording)
                         }
-                    }
+                            }
+                        },
+                    )
                 }
                 }
             }
@@ -460,6 +524,46 @@ fun ChatInput(
         state = modelListState,
         onSelect = onUpdateChatModel,
     )
+}
+
+@Composable
+internal fun ComposerActionLayout(
+    inline: Boolean,
+    editor: @Composable () -> Unit,
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Box { editor() }
+            Box { leading() }
+            Box { trailing() }
+        }
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val right = measurables[2].measure(loose)
+        val left = measurables[1].measure(loose.copy(maxWidth = (width - right.width).coerceAtLeast(0)))
+        val editorWidth = if (inline) (width - left.width - right.width).coerceAtLeast(0) else width
+        val text = measurables[0].measure(loose.copy(minWidth = editorWidth, maxWidth = editorWidth))
+        val actionsHeight = maxOf(left.height, right.height)
+        val gap = if (inline) 0 else 2.dp.roundToPx()
+        val height = (if (inline) maxOf(text.height, actionsHeight) else text.height + gap + actionsHeight)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            if (inline) {
+                left.placeRelative(0, (height - left.height) / 2)
+                text.placeRelative(left.width, (height - text.height) / 2)
+                right.placeRelative(width - right.width, (height - right.height) / 2)
+            } else {
+                text.placeRelative(0, 0)
+                val y = text.height + gap
+                left.placeRelative(0, y + (actionsHeight - left.height) / 2)
+                right.placeRelative(width - right.width, y + (actionsHeight - right.height) / 2)
+            }
+        }
+    }
 }
 
 @Composable
@@ -557,6 +661,7 @@ private fun TextInputRow(
     completionProviders: List<ChatCompletionProvider>,
     onSendMessage: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val settings = LocalSettings.current
     val windowHeight = LocalWindowInfo.current.containerDpSize.height
@@ -697,7 +802,7 @@ private fun TextInputRow(
             shape = MaterialTheme.shapes.largeIncreased,
             textStyle = MaterialTheme.typography.bodyLarge,
             placeholder = {
-                Text(stringResource(R.string.chat_input_placeholder))
+                Text(stringResource(R.string.chat_input_placeholder), maxLines = if (compact) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
             },
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = maxInputLines),
             keyboardOptions = KeyboardOptions(

@@ -122,6 +122,8 @@ fun ChatMessage(
     model: Model? = null,
     assistant: Assistant? = null,
     lastMessage: Boolean = false,
+    linkConversationId: kotlin.uuid.Uuid? = null,
+    onQuote: (() -> Unit)? = null,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
     onEdit: () -> Unit,
@@ -139,6 +141,7 @@ fun ChatMessage(
     storyActionsEnabled: Boolean = true,
     onToggleStoryReading: (() -> Unit)? = null,
     onPreviewStoryVersions: (() -> Unit)? = null,
+    onPreviewTavernPage: (() -> Unit)? = null,
     renderedParts: List<UIMessagePart>? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
@@ -201,6 +204,7 @@ fun ChatMessage(
                 onPreviewStoryVersions?.let { action ->
                     add(CustomAccessibilityAction("版本与拼稿") { action(); true })
                 }
+                onPreviewTavernPage?.let{action->add(CustomAccessibilityAction("酒馆互动页面"){action();true})}
             }
         } else Modifier
     Column(
@@ -235,6 +239,10 @@ fun ChatMessage(
         CompositionLocalProvider(
             LocalTextStyle provides textStyle,
             LocalWorkspaceId provides assistant?.workspaceId?.toString(),
+            androidx.compose.ui.platform.LocalUriHandler provides workspaceHandler(
+                linkConversationId, message.id,
+                assistant?.workspaceId?.toString()?.takeIf { linkConversationId != null && !storyContext },
+            ),
         ) {
             val rpReadable = me.rerere.rikkahub.ui.components.richtext.LocalRpReadableMarkup.current
             val guardedParts = remember(message, renderedParts, loading, rpReadable) {
@@ -312,6 +320,7 @@ fun ChatMessage(
             onEdit = onEdit,
             onDelete = onDelete,
             onShare = onShare,
+            onQuote = onQuote,
             onFork = onFork,
             model = model,
             onSelectAndCopy = {
@@ -319,7 +328,9 @@ fun ChatMessage(
             },
             isFavorite = isFavorite,
             onToggleFavorite = onToggleFavorite,
-            onWebViewPreview = {
+            onWebViewPreview = if(me.rerere.rikkahub.ui.components.richtext.LocalRpReadableMarkup.current &&
+                message.parts.filterIsInstance<UIMessagePart.Text>().any{me.rerere.rikkahub.data.rp.RpStaticBeauty.hasActiveMarkup(it.text)}) null else {
+                {
                 val textContent = message.parts
                     .filterIsInstance<UIMessagePart.Text>()
                     .joinToString("\n\n") { it.text }
@@ -333,10 +344,12 @@ fun ChatMessage(
                     val contentId = WebViewContentCache.store(context.cacheDir, htmlContent)
                     navController.navigate(Screen.WebView(contentId = contentId))
                 }
+                }
             },
             storyReading = storyReading,
             onToggleStoryReading = onToggleStoryReading.takeIf { storyMenu },
             onPreviewStoryVersions = onPreviewStoryVersions.takeIf { storyMenu },
+            onPreviewTavernPage = onPreviewTavernPage.takeIf { storyMenu },
             storyOpening = message.isRpOpening,
             onDismissRequest = {
                 showActionsSheet = false

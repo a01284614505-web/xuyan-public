@@ -270,15 +270,17 @@ fun ChatMessageActionsSheet(
     onDelete: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
+    onQuote: (() -> Unit)? = null,
     onFork: () -> Unit,
     onSelectAndCopy: () -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
-    onWebViewPreview: () -> Unit,
+    onWebViewPreview: (() -> Unit)?,
     storyReading: Boolean = false,
     storyOpening: Boolean = false,
     onToggleStoryReading: (() -> Unit)? = null,
     onPreviewStoryVersions: (() -> Unit)? = null,
+    onPreviewTavernPage: (() -> Unit)? = null,
     onDismissRequest: () -> Unit
 ) {
     ModalBottomSheet(
@@ -302,8 +304,11 @@ fun ChatMessageActionsSheet(
                     generateImage(message, "")
                 }))
             }
+            if (hasTextContent && onQuote != null) add(MessageSheetAction(HugeIcons.Copy01, "引用回复", onClick = onQuote))
             add(MessageSheetAction(HugeIcons.TextSelection, stringResource(R.string.select_and_copy), onClick = onSelectAndCopy))
-            if (hasTextContent) {
+            if(onPreviewTavernPage!=null){
+                add(MessageSheetAction(HugeIcons.WebDesign01,"酒馆互动页面",onClick=onPreviewTavernPage))
+            }else if(hasTextContent&&onWebViewPreview!=null){
                 add(MessageSheetAction(HugeIcons.WebDesign01, stringResource(R.string.render_with_webview), onClick = onWebViewPreview))
             }
             add(MessageSheetAction(HugeIcons.Edit01, stringResource(R.string.edit), onClick = onEdit))

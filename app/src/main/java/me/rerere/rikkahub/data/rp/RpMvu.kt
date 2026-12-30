@@ -162,7 +162,17 @@ object RpMvu {
             runCatching { checkRules(rules, state) }.onFailure { warn("MVU 初始约束不匹配"); state = empty }
         }
         display = state
-        val initialized = JsonObject(books)
+        var initialized = JsonObject(books)
+        (config.compactMvuBaseline ?: history.firstOrNull()?.takeIf { it.isContextCheckpoint }?.rpCompactBaseline)?.let { saved ->
+            runCatching {
+                val base = saved.getValue("stat_data") as JsonObject
+                validateInteractiveState(config, base)
+                state = base
+                display = saved["display_data"] as? JsonObject ?: base
+                delta = saved["delta_data"] as? JsonObject ?: empty
+                initialized = saved["initialized_lorebooks"] as? JsonObject ?: initialized
+            }.onFailure { warn("分支变量与当前约束不匹配") }
+        }
         var blocksSeen = 0
         val appliedFloors = linkedSetOf<Int>()
         val beforeModelUpdates = linkedMapOf<Int, JsonObject>()
@@ -205,7 +215,7 @@ object RpMvu {
             }
             tail(text)?.blocks?.let { apply(it, floor) }
         }
-        if (history.isEmpty()) config.card?.openings?.getOrNull(config.openingIndex)?.let { greeting(it, 0) }
+        if (history.isEmpty() && config.compactMvuBaseline == null) config.card?.openings?.getOrNull(config.openingIndex)?.let { greeting(it, 0) }
         val floors = ArrayList<JsonObject>(history.size)
         val beforeFloors = ArrayList<JsonObject>(history.size)
         val seen = hashSetOf<kotlin.uuid.Uuid>()

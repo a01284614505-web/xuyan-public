@@ -24,11 +24,12 @@ internal object RpStaticBeauty {
         "h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "i", "em",
         "u", "s", "del", "ins", "small", "mark", "sub", "sup", "blockquote",
         "ul", "ol", "li", "dl", "dt", "dd", "pre", "code",
-        "table", "thead", "tbody", "tfoot", "tr", "th", "td", "progress", "meter",
+        "table", "thead", "tbody", "tfoot", "tr", "th", "td", "progress", "meter", "img",
     )
     private val safelist = RpStaticSvg.register(Safelist.none().addTags(*safeTags)
         .addAttributes(":all", "class", "style", "id", "title")
         .addAttributes("details", "open")
+        .addAttributes("img","src","alt","width","height")
         .addAttributes("ol", "start")
         .addAttributes("th", "colspan", "rowspan")
         .addAttributes("td", "colspan", "rowspan")
@@ -54,6 +55,8 @@ internal object RpStaticBeauty {
         "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius",
         "overflow", "overflow-x", "overflow-y", "position", "top", "right", "bottom", "left",
         "transform", "transform-origin",
+        "aspect-ratio","object-fit","object-position","grid-area","grid-template-areas","order","place-content","place-self",
+        "justify-self","inline-size","min-inline-size","max-inline-size","block-size","font-feature-settings","font-variant-numeric",
     )
     private val cssValue = Regex("""[\p{L}\p{N}\s#.,%+\-()'"/:!]+""")
     private val cssSelector = Regex("""[a-zA-Z0-9_ .#,:>+~*=\[\]'"()\s\-]+""")
@@ -64,7 +67,7 @@ internal object RpStaticBeauty {
     private val cssFunction = Regex("""([a-zA-Z\-]+)\s*\(""")
     private val functions = setOf("rgb", "rgba", "hsl", "hsla", "linear-gradient", "radial-gradient", "repeating-linear-gradient",
         "min", "max", "clamp", "calc", "repeat", "minmax",
-        "translate", "translatex", "translatey", "scale", "scalex", "scaley", "rotate", "skew", "matrix")
+        "translate", "translatex", "translatey", "scale", "scalex", "scaley", "rotate", "skew", "matrix", "var")
     private val importRule = Regex("""(?is)@import\b[^{};]*;""")
     private val comment = Regex("""(?s)/\*.*?\*/""")
 
@@ -249,9 +252,11 @@ internal object RpStaticBeauty {
         comment.replace(raw, "").split(';').take(64).mapNotNull { line ->
             val colon = line.indexOf(':')
             if (colon <= 0) return@mapNotNull null
-            val name = line.take(colon).trim().lowercase()
+            val property=line.take(colon).trim()
+            val custom=Regex("--[A-Za-z0-9_-]{1,64}").matches(property)
+            val name=if(custom)property else property.lowercase()
             val value = line.drop(colon + 1).trim()
-            if (name !in cssProps || value.length !in 1..256 || !cssValue.matches(value) ||
+            if ((!custom && name !in cssProps) || value.length !in 1..256 || !cssValue.matches(value) ||
                 value.any { it.code in 0..8 || it.code in 11..31 || it == '\u007f' } ||
                 cssFunction.findAll(value).any { it.groupValues[1].lowercase() !in functions }) return@mapNotNull null
             val lower = value.lowercase()
@@ -314,17 +319,77 @@ internal object RpStaticBeauty {
         return out.toString()
     }
 
+
+    /** Inline PNG/JPEG only, with strict base64 and bounded dimensions. No remote
+     * URL, SVG/XML, data HTML or arbitrary resource scheme reaches the WebView. */
+    internal fun isAllowedInlineRaster(source: String): Boolean {
+        if(source.length !in 32..65536)return false
+        val match=Regex("""^data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$""").matchEntire(source)?:return false
+        val bytes=runCatching{Base64.getDecoder().decode(match.groupValues[2])}.getOrNull()?:return false
+        if(bytes.size>48*1024)return false
+        fun u(i:Int)=bytes[i].toInt() and 255
+        fun u16(i:Int)=(u(i) shl 8) or u(i+1)
+        fun u32(i:Int):Long=(u(i).toLong() shl 24) or (u(i+1).toLong() shl 16) or (u(i+2).toLong() shl 8) or u(i+3).toLong()
+        fun dimensions(w:Long,h:Long)=w in 1L..2048L && h in 1L..2048L && w*h<=4_194_304
+        if(match.groupValues[1]=="png"){
+            if(bytes.size<33||listOf(137,80,78,71,13,10,26,10).indices.any{u(it)!=listOf(137,80,78,71,13,10,26,10)[it]}||
+                u32(8)!=13L||bytes.copyOfRange(12,16).decodeToString()!="IHDR")return false
+            if(!dimensions(u32(16),u32(20)))return false
+            // No animated PNG chunks; bound and validate structure through IEND.
+            var offset=8
+            while(offset+12<=bytes.size){
+                val length=u32(offset)
+                if(length>bytes.size.toLong()-offset-12)return false
+                val type=bytes.copyOfRange(offset+4,offset+8).decodeToString()
+                if(type in setOf("acTL","fcTL","fdAT"))return false
+                if(type=="IEND")return length==0L&&offset+12==bytes.size
+                offset+=(length+12).toInt()
+            }
+            return false
+        }
+        if(bytes.size<12||u(0)!=255||u(1)!=216)return false
+        var index=2
+        // JPEG segment lengths include their own two-byte header. Stop at scan
+        // data; only a supported frame header can establish dimensions.
+        while(index+3<bytes.size){
+            if(u(index)!=255)return false
+            while(index<bytes.size&&u(index)==255)index++
+            if(index>=bytes.size)return false
+            val marker=u(index++)
+            if(marker==0xd9||marker==0xda)return false
+            if(marker==0x01||marker in 0xd0..0xd7)continue
+            if(index+1>=bytes.size)return false
+            val length=u16(index)
+            if(length<2||index+length>bytes.size)return false
+            if(marker in setOf(0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf)){
+                if(length<8)return false
+                return dimensions(u16(index+5).toLong(),u16(index+3).toLong())
+            }
+            index+=length
+        }
+        return false
+    }
+
     fun sanitize(fragment: String): String {
         require(fragment.length <= MAX_CHARS)
         val original = Jsoup.parseBodyFragment(fragment)
         require(original.getAllElements().size <= 2048)
         val css = original.select("style").take(8).joinToString("\n") { stylesheet(it.data()) }
-        // Static/Helper cards keep a readable alt placeholder rather than silently
-        // losing embedded images. No resource loading is granted to the WebView.
+        // Preserve bounded embedded raster art; external/unsupported images remain
+        // explicit alt placeholders. Nothing here grants a network request.
         original.select("title").forEach { it.tagName("p") }
+        var rasterCount=0
         original.select("img").forEach { image ->
-            image.after(org.jsoup.nodes.TextNode("[" + image.attr("alt").take(160).ifBlank { "图片" } + " · 图片未加载]"))
-            image.remove()
+            val candidate=image.attr("src")
+            if(rasterCount<4&&isAllowedInlineRaster(candidate)){
+                rasterCount++
+                val alt=image.attr("alt").take(160)
+                // Clean the URI explicitly; Cleaner handles all other attributes/styles.
+                image.attr("src",candidate).attr("alt",alt)
+            }else{
+                image.after(org.jsoup.nodes.TextNode("[" + image.attr("alt").take(160).ifBlank { "图片" } + " · 图片未加载]"))
+                image.remove()
+            }
         }
         original.select("style,script,iframe,object,embed,math,canvas,video,audio,form,input,button,textarea,select,template,meta,link,base").remove()
         RpStaticSvg.prepare(original)
@@ -336,6 +401,7 @@ internal object RpStaticBeauty {
                 if (style.isBlank()) element.removeAttr("style") else element.attr("style", style)
             }
             for (key in listOf("id", "class")) if (element.attr(key).length > 128) element.removeAttr(key)
+            if(element.normalName()=="img")for(key in listOf("width","height"))if(element.hasAttr(key)&&element.attr(key).toIntOrNull()?.let{it in 1..4096}!=true)element.removeAttr(key)
             for (key in listOf("start", "colspan", "rowspan", "min", "max", "low", "high", "optimum", "value")) {
                 if (element.hasAttr(key) && element.attr(key).toDoubleOrNull()?.let { it.isFinite() && it in -10000.0..10000.0 } != true) {
                     element.removeAttr(key)
@@ -355,8 +421,8 @@ internal object RpStaticBeauty {
         val body = sanitize(safeFragment)
         return """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; font-src 'none'; img-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
-<style>html,body{margin:0;padding:0;color:$foreground;background:$background;color-scheme:$mode;font:16px sans-serif;overflow-wrap:anywhere;word-break:break-word;}*{box-sizing:border-box;max-width:100%;}details>summary{cursor:pointer;}pre{white-space:pre-wrap;}</style>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; font-src 'none'; img-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<style>html,body{margin:0;padding:0;color:$foreground;background:$background;color-scheme:$mode;font:16px sans-serif;overflow-wrap:anywhere;word-break:break-word;}*{box-sizing:border-box;max-width:100%;}img{height:auto;object-fit:contain;}details>summary{cursor:pointer;}pre{white-space:pre-wrap;}</style>
 </head><body>$body</body></html>"""
     }
 }

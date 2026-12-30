@@ -40,6 +40,56 @@ internal object RpVisualRegex {
         require(rule.flags.length <= 6 && rule.flags.all { it in "gimsuy" } && rule.flags.toSet().size == rule.flags.length)
         require(rule.replacement.length <= 32768)
         require(raw.length <= 65536 && rule.trimStrings.size <= 16)
+        val rows = matches(rule, profile, raw, 65536)
+        var cursor = 0
+        val out = StringBuilder()
+        for (row in rows) {
+            val match = row.jsonObject
+            val start = match.getValue("start").jsonPrimitive.int
+            val end = match.getValue("end").jsonPrimitive.int
+            require(start >= cursor && end > start && end <= raw.length)
+            onMatch(start until end)
+            val groups = match.getValue("groups").jsonArray
+            val named = match.getValue("named").jsonObject
+            out.append(raw, cursor, start)
+            out.append(RpExtensionEngine.replaceMatch(rule, profile, marker) { id ->
+                when {
+                    id == "&" -> groups.firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
+                    id.startsWith("<") -> named[id.drop(1).dropLast(1)]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    else -> id.toIntOrNull()?.let { groups.getOrNull(it) }?.jsonPrimitive?.contentOrNull.orEmpty()
+                }
+            })
+            require(out.length <= 65536)
+            cursor = end
+        }
+        require(out.length + raw.length - cursor <= 65536)
+        return out.append(raw, cursor, raw.length).toString()
+    }
+
+    /** Browser discovery needs match ranges/captures only, not a duplicated copy of
+     * a long message with marker replacements. Preserve the existing native regex
+     * heap, per-rule timeout, row and capture budgets; allow the same 256K floor
+     * which PageReader already accepts. */
+    internal data class PageMatch(val range: IntRange, val groups: List<String>, val named: Map<String,String>)
+
+    suspend fun pageMatches(rule: RpRule, profile: RpProfile, raw: String): List<PageMatch> {
+        require(rule.display && !rule.request && rule.expression.length in 1..2048)
+        var cursor=0
+        return matches(rule,profile,raw,262144).map { row ->
+            val match=row.jsonObject
+            val start=match.getValue("start").jsonPrimitive.int
+            val end=match.getValue("end").jsonPrimitive.int
+            require(start>=cursor && end>start && end<=raw.length)
+            cursor=end
+            val groups=match.getValue("groups").jsonArray.map { it.jsonPrimitive.contentOrNull.orEmpty() }
+            val named=match.getValue("named").jsonObject.mapValues { it.value.jsonPrimitive.contentOrNull.orEmpty() }
+            PageMatch(start until end,groups,named)
+        }
+    }
+
+    private suspend fun matches(rule: RpRule, profile: RpProfile, raw: String, maxChars: Int): JsonArray {
+        require(raw.length <= maxChars && rule.flags.length<=6 && rule.flags.all{it in "gimsuy"} &&
+            rule.flags.toSet().size==rule.flags.length)
         val source = if (rule.escapedFindMacros) roleMacro.replace(rule.expression) {
             val name = if (it.groupValues[1].equals("char", true)) profile.character else profile.user
             buildString {
@@ -64,28 +114,7 @@ internal object RpVisualRegex {
         require(json.length <= 1_048_576)
         val rows = Json.parseToJsonElement(json).jsonArray
         require(rows.size <= 512)
-        var cursor = 0
-        val out = StringBuilder()
-        for (row in rows) {
-            val match = row.jsonObject
-            val start = match.getValue("start").jsonPrimitive.int
-            val end = match.getValue("end").jsonPrimitive.int
-            require(start >= cursor && end > start && end <= raw.length)
-            onMatch(start until end)
-            val groups = match.getValue("groups").jsonArray
-            val named = match.getValue("named").jsonObject
-            out.append(raw, cursor, start)
-            out.append(RpExtensionEngine.replaceMatch(rule, profile, marker) { id ->
-                when {
-                    id == "&" -> groups.firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
-                    id.startsWith("<") -> named[id.drop(1).dropLast(1)]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    else -> id.toIntOrNull()?.let { groups.getOrNull(it) }?.jsonPrimitive?.contentOrNull.orEmpty()
-                }
-            })
-            require(out.length <= 65536)
-            cursor = end
-        }
-        require(out.length + raw.length - cursor <= 65536)
-        return out.append(raw, cursor, raw.length).toString()
+        return rows
+
     }
 }

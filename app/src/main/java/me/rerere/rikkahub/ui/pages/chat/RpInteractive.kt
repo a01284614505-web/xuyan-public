@@ -21,28 +21,47 @@ import me.rerere.rikkahub.data.rp.StAction
 import me.rerere.rikkahub.data.rp.StoryTap
 import me.rerere.rikkahub.data.rp.parseStAction
 
-internal data class InteractiveStory(val submit: ((StAction) -> Boolean)?)
+internal data class InteractiveStory(val submit: ((StAction) -> Boolean)?,
+    val openBrowserPage: ((String) -> Unit)? = null, val useHelper: Boolean = false)
 internal val LocalInteractiveStory = staticCompositionLocalOf<InteractiveStory?> { null }
 
 /** Only original, completed fences reach this selector; sanitized display rules never do. */
 @Composable
-internal fun RpOriginalHtmlCard(code: String, story: InteractiveStory, direct: Boolean, modifier: Modifier) {
-    // Merely enabling the conversation-wide setting does not execute an unknown script:
-    // the reader must open the isolated preview for this specific card.
-    var interactive by remember(code) { mutableStateOf(false) }
-    Column(modifier.fillMaxWidth()) {
-        if (interactive) {
-            RpInteractive(code, story, Modifier.fillMaxWidth())
-        } else if (direct) {
-            Text("静态 HTML（脚本不会运行）", style = MaterialTheme.typography.labelSmall)
-            RpDirectMarkupCard(code, Modifier.fillMaxWidth())
+internal fun RpOriginalHtmlCard(code: String, story: InteractiveStory?, direct: Boolean, modifier: Modifier) {
+    var legacy by remember(code) { mutableStateOf(false) }
+    var showSource by remember(code) { mutableStateOf(false) }
+    var sourcePage by remember(code) { mutableIntStateOf(0) }
+    Column(modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+        if (legacy && story!=null && !story.useHelper && story.openBrowserPage==null) {
+            RpInteractive(code,story,Modifier.fillMaxWidth())
         } else {
-            Text("原始 HTML（未运行）", style = MaterialTheme.typography.labelSmall)
-            Text(code, style = MaterialTheme.typography.bodySmall, maxLines = 12)
+            // Never fall through to the generic code WebView for an RP active template.
+            // The static copy is sanitized; the one full Helper page opens only after
+            // explicit per-source review through the shared floor panel.
+            if(direct)RpDirectMarkupCard(code,Modifier.fillMaxWidth())
+            else Text("互动 HTML · 未运行",style=MaterialTheme.typography.labelSmall)
+            val open=story?.openBrowserPage
+            Row(Modifier.fillMaxWidth()){
+                if(open!=null)FilledTonalButton(modifier=Modifier.weight(1f),onClick={open(code)}){
+                    Text("打开互动页面")
+                }else if(story!=null&&!story.useHelper)TextButton(modifier=Modifier.weight(1f),onClick={legacy=true}){
+                    Text("简化隔离预览")
+                }
+                TextButton(modifier=Modifier.weight(1f),onClick={showSource=!showSource}){
+                    Text(if(showSource)"收起源码" else "查看源码")
+                }
+            }
+            if(showSource){
+                val count=cardContentPageCount(code)
+                if(count>1)Row(Modifier.fillMaxWidth()){
+                    TextButton(onClick={sourcePage--},enabled=sourcePage>0){Text("上一段")}
+                    Spacer(Modifier.weight(1f));Text((sourcePage+1).toString()+"/"+count);Spacer(Modifier.weight(1f))
+                    TextButton(onClick={sourcePage++},enabled=sourcePage+1<count){Text("下一段")}
+                }
+                Text(cardContentPage(code,sourcePage),style=MaterialTheme.typography.bodySmall)
+            }
         }
-        TextButton(onClick = { interactive = !interactive }) {
-            Text(if (interactive) "关闭隔离互动" else "打开隔离互动预览")
-        }
+        if(legacy)TextButton(onClick={legacy=false}){Text("关闭预览")}
     }
 }
 

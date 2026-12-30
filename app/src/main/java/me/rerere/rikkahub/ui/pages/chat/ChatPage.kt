@@ -18,7 +18,6 @@ import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -91,8 +90,11 @@ import me.rerere.rikkahub.data.datastore.isNotConfigured
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import androidx.compose.foundation.selection.toggleable
+import me.rerere.rikkahub.data.model.compactStart
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellStatus
+import me.rerere.rikkahub.service.chatMetadataOwnerKey
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.SessionActivity
 import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
@@ -358,11 +360,14 @@ private fun ChatPageContent(
     onClearAllErrors: () -> Unit,
 ) {
     val preview = me.rerere.rikkahub.ui.astraPreview
-    var showModelConnection by rememberSaveable { mutableStateOf(false) }
+    // Histories, model settings, and ordinary drafts can change without replacing
+    // the owner. Only a new creation/assistant invalidates open setting selectors.
+    val metadataTargetKey = conversation.chatMetadataOwnerKey()
+    var showModelConnection by remember(metadataTargetKey) { mutableStateOf(false) }
     if (showModelConnection) {
         QuickModelConnection(
             onConnected = { model ->
-                vm.setChatModel(model)
+                vm.setChatModel(model, conversation)
                 showModelConnection = false
             },
             onBack = { showModelConnection = false },
@@ -379,6 +384,7 @@ private fun ChatPageContent(
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
     val activeReplyMessageId by vm.replyMessageId.collectAsStateWithLifecycle()
 
+    val pageOwner = vm.tavernPageOwner.collectAsStateWithLifecycle().value
     val favorites by vm.favoriteNodes.collectAsStateWithLifecycle()
     var showLiveCall by remember(conversation.id) { mutableStateOf(false) }
     val liveLegacyVoice by vm.voiceSession.state.collectAsStateWithLifecycle()
@@ -416,12 +422,60 @@ private fun ChatPageContent(
         mutableStateOf<me.rerere.rikkahub.data.model.HistoryCleanupKind?>(null)
     }
     val historyCleanupToaster = LocalToaster.current
+    var forkTarget by remember(conversation.id, conversation.messageNodes, conversation.config) { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
+    var forking by remember(conversation.id) { mutableStateOf(false) }
+    fun createBranch(selected: me.rerere.ai.ui.UIMessage, compact: Boolean) {
+        if (forking) return
+        forkTarget = null
+        forking = true
+        scope.launch {
+            try {
+                val fork = vm.forkMessage(selected, compact, conversation)
+                if (vm.conversation.value == conversation) navigateToChatPage(navController, chatId = fork.id)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                historyCleanupToaster.show("创建失败，请重新选择消息", type = ToastType.Warning)
+            } finally {
+                forking = false
+            }
+        }
+    }
+    forkTarget?.let { selected ->
+        var compact by remember(selected.id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { forkTarget = null },
+            title = { Text("创建分支") },
+            text = {
+                Column {
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            value = compact,
+                            role = androidx.compose.ui.semantics.Role.Checkbox,
+                            onValueChange = { compact = it },
+                        ),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Checkbox(checked = compact, onCheckedChange = null)
+                        Text("只携带压缩后的对话", modifier = Modifier.padding(12.dp))
+                    }
+                    Text(if (compact) "保留最近的有效摘要和之后的消息。原对话不变。" else "复制到这条消息为止的完整对话。")
+                }
+            },
+            confirmButton = { TextButton(onClick = { createBranch(selected, compact) }) { Text("创建") } },
+            dismissButton = { TextButton(onClick = { forkTarget = null }) { Text("取消") } },
+        )
+    }
     val hazeState = rememberHazeState()
     val openModelConnection = { showModelConnection = true }
-    val picker = rememberModelListState(currentChatModel?.id, setting.providers, me.rerere.ai.provider.ModelType.CHAT)
-    ModelListSheet(state = picker, onSelect = vm::setChatModel)
-    var showFilesSheet by remember { mutableStateOf(false) }
-    var showReasoningPicker by remember { mutableStateOf(false) }
+    val picker = rememberModelListState(
+        currentChatModel?.id, setting.providers, me.rerere.ai.provider.ModelType.CHAT,
+        ownerKey = metadataTargetKey,
+    )
+    ModelListSheet(state = picker, onSelect = { vm.setChatModel(it, conversation) })
+    var showFilesSheet by remember(metadataTargetKey) { mutableStateOf(false) }
+    var fullscreenRequested by remember(conversation.id) { mutableStateOf(false) }
+    var showReasoningPicker by remember(metadataTargetKey) { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
         inputState = inputState,
         setting = setting,
@@ -500,8 +554,8 @@ private fun ChatPageContent(
                         showDeleteConfirm = true
                     },
                     onHistoryCleanup = { historyCleanup = it },
-                    onUpdateTitle = {
-                        vm.updateTitle(it)
+                    onUpdateTitle = { target, title ->
+                        vm.updateTitle(title, target)
                     }
                 )
                 StoryPortrait(conversation.id.toString(), conversation.config?.rp, refresh = showRpEditor)
@@ -520,35 +574,21 @@ private fun ChatPageContent(
                     )
                 }
                 Column {
+                    if (!inputState.isEditing()) inputState.quote?.let { quote ->
+                        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("引用 · " + quote.body.take(150), modifier = Modifier.weight(1f), maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            TextButton(onClick = { inputState.quote = null }) { Text("取消引用") }
+                        }
+                    }
                     BackgroundDraftReview(conversation = conversation, idle = loadingJob == null)
                     val persistent = currentChatModel?.persistentReasoning == true
                     val modeAvailable = currentChatModel != null && assistant.id == conversation.assistantId &&
                         assistant.messageDelivery.realtimeAvailable(conversation.isolatedStory, persistent)
                     val realtime = modeAvailable && assistant.messageDelivery.realtimeEnabled(conversation.isolatedStory, persistent)
-                    // One switch controls delivery; ordinary Send queues by default, realtime
-                    // Send joins the active turn at the next safe tool boundary. Stop remains
-                    // separately available when the composer has a draft.
-                    androidx.compose.foundation.layout.Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        FilterChip(
-                            selected = realtime,
-                            enabled = modeAvailable,
-                            onClick = { vm.setRealtimeDelivery(conversation.id, assistant.id, !realtime) },
-                            label = { Text(stringResource(if (realtime) R.string.chat_delivery_realtime else R.string.chat_delivery_queue)) },
-                        )
-                        if (loadingJob != null && !inputState.isEmpty()) {
-                            TextButton(onClick = { vm.stopGeneration() }) { Text(stringResource(R.string.chat_delivery_stop)) }
-                        }
-                    }
-                    if (!modeAvailable && assistant.messageDelivery.realtime && (persistent || conversation.isolatedStory)) {
-                        Text(stringResource(if (persistent) R.string.chat_delivery_persistent_queue else R.string.chat_delivery_rp_queue),
-                            modifier = Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                     ChatInput(
+                        fullscreenRequested = fullscreenRequested,
+                        onFullscreenRequestConsumed = { fullscreenRequested = false },
                         onStartVoiceMode = onStartVoiceMode,
                         voiceState = voiceState,
                         onStopVoiceMode = vm.voiceSession::stop,
@@ -556,6 +596,7 @@ private fun ChatPageContent(
                         messageQueue = messageQueue,
                         onRemoveQueuedMessage = vm::removeQueuedMessage,
                         queueConversationId = conversation.id,
+                        metadataTargetKey = metadataTargetKey,
                         onBeginEditQueuedMessage = vm::beginScopedQueuedMessageEdit,
                         onFinishEditQueuedMessage = vm::finishScopedQueuedMessageEdit,
                         onResumeMessageQueue = vm::resumeMessageQueue,
@@ -602,8 +643,8 @@ private fun ChatPageContent(
                                 vm.submitComposer(answer = false)
                             }
                         },
-                        onUpdateChatModel = vm::setChatModel,
-                        onUpdateAssistant = vm::updateAssistant,
+                        onUpdateChatModel = { vm.setChatModel(it, conversation) },
+                        onUpdateAssistant = { vm.updateAssistant(conversation, assistant, it) },
                         onMoreClick = {
                             showFilesSheet = true
                         },
@@ -648,11 +689,14 @@ private fun ChatPageContent(
                 onEdit = {
                     inputState.beginEditing(it.id, it.parts)
                 },
-                onForkMessage = {
-                    scope.launch {
-                        val fork = vm.forkMessage(message = it)
-                        navigateToChatPage(navController, chatId = fork.id)
+                onQuoteMessage = if (inputState.isEditing()) null else { selected ->
+                    if (!inputState.isEditing() && vm.conversation.value.id == conversation.id) {
+                        inputState.quote = me.rerere.rikkahub.data.draft.ReplyQuote.from(conversation, selected)
                     }
+                },
+                onForkMessage = { selected ->
+                    if (conversation.compactStart(selected.id) > 0) forkTarget = selected
+                    else createBranch(selected, false)
                 },
                 onDelete = {
                     if (loadingJob != null) {
@@ -665,9 +709,13 @@ private fun ChatPageContent(
                     vm.selectMessageNode(conversation.id, newNode.id, newNode.selectIndex, newNode.currentMessage.id)
                 },
                 onRetryTavernMvu = vm::retryPendingTavernMvu,
+                tavernPageOwner = pageOwner,
                 onTavernPageAction = { expected, source, mutation, text, signed, revision ->
-                    vm.submitTavernPage(expected, source, mutation, text, signed, revision).also { accepted ->
-                        if (accepted && text != null) chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                    vm.submitTavernPageOutcome(pageOwner, expected, source, mutation, text, signed, revision).also { outcome ->
+                        if (vm.tavernPageOwner.value === pageOwner) {
+                            if (outcome.queued) chatScrollAnchor.anchorNextUserMessage(expected.messageNodes)
+                            if (mutation != null || text != null) historyCleanupToaster.show(outcome.feedback)
+                        }
                     }
                 },
                 onStoryChoice = { source, text, signed, branch ->
@@ -698,7 +746,7 @@ private fun ChatPageContent(
                     vm.handleToolAnswer(conversation, toolCallId, answer)
                 },
                 onConversationSystemPromptChange = { newPrompt ->
-                    vm.updateConversationSystemPrompt(newPrompt)
+                    vm.updateConversationSystemPrompt(newPrompt, conversation)
                 },
             )
         }
@@ -744,32 +792,32 @@ private fun ChatPageContent(
             // newly selected conversation when an asynchronous sheet action completes.
             val editorId = conversation.id
             val editorBasis = remember(editorId) { conversation.config?.rp ?: RpConfig() }
-            RpEditor(
-                config = editorBasis,
-                defaultUser = setting.displaySetting.userNickname,
-                defaultCharacter = assistant.name,
-                assistantSystemPrompt = assistant.systemPrompt,
-                generating = loadingJob != null,
-                onDismiss = { showRpEditor = false },
-                onSave = { rp ->
-                    check(vm.conversationJob.value == null) { "请先停止生成再保存 RP 设置" }
-                    vm.updateConversationRp(editorId, editorBasis, rp)
-                },
-                onPreview = { rp -> vm.previewConversationRp(editorId, editorBasis, rp) },
-                conversationId = editorId.toString(),
-                supportsAskUser = currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true && currentChatModel?.persistentReasoning != true,
-                modelContextLength = currentChatModel?.contextLength,
-                assistantMaxTokens = assistant.maxTokens,
-                budgetMeasuredTokens = currentChatModel?.let {
-                    me.rerere.ai.provider.actualContextTokens(conversation.currentMessages, it)
-                },
-                globalRequestBudget = setting.networkSetting.maxEstimatedInputTokens,
-                globalRequestBudgetStrict = setting.networkSetting.budgetStrictApproval,
-                onNewStory = if (conversation.messageNodes.size > 1 ||
-                    conversation.messageNodes.any { it.role == me.rerere.ai.core.MessageRole.USER } ||
-                    conversation.config?.storyFork != null
-                ) { rp -> navigateToChatPage(navController, chatId = vm.startStory(editorId, editorBasis, rp).id) } else null,
-            )
+            androidx.compose.runtime.key(editorId) {
+                RpEditor(
+                    config = editorBasis,
+                    defaultUser = setting.displaySetting.userNickname,
+                    defaultCharacter = assistant.name,
+                    assistantSystemPrompt = assistant.systemPrompt,
+                    generating = loadingJob != null,
+                    onDismiss = { showRpEditor = false },
+                    onSave = { rp ->
+                        check(vm.conversationJob.value == null) { "请先停止生成再保存 RP 设置" }
+                        vm.updateConversationRp(editorId, editorBasis, rp)
+                    },
+                    onPreview = { rp -> vm.previewConversationRp(editorId, editorBasis, rp) },
+                    conversationId = editorId.toString(),
+                    supportsAskUser = currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true && currentChatModel?.persistentReasoning != true,
+                    modelContextLength = currentChatModel?.contextLength,
+                    assistantMaxTokens = assistant.maxTokens,
+                    budgetMeasuredTokens = currentChatModel?.let {
+                        me.rerere.ai.provider.actualContextTokens(conversation.currentMessages, it)
+                    },
+                    globalRequestBudget = setting.networkSetting.maxEstimatedInputTokens,
+                    globalRequestBudgetStrict = setting.networkSetting.budgetStrictApproval,
+                    hasHistory = conversation.messageNodes.isNotEmpty() || conversation.config?.storyFork != null,
+                    onNewStory = { rp -> navigateToChatPage(navController, chatId = vm.startStory(editorId, editorBasis, rp).id) },
+                )
+            }
         }
 
         historyCleanup?.let { kind ->
@@ -826,7 +874,7 @@ private fun ChatPageContent(
             ReasoningPicker(
                 reasoningLevel = assistant.reasoningLevel,
                 onDismissRequest = { showReasoningPicker = false },
-                onUpdateReasoningLevel = { vm.updateAssistant(assistant.copy(reasoningLevel = it)) },
+                onUpdateReasoningLevel = { vm.updateAssistant(conversation, assistant, assistant.copy(reasoningLevel = it)) },
             )
         }
         if (showFilesSheet) {
@@ -842,6 +890,7 @@ private fun ChatPageContent(
                 onStartLiveCall = { showLiveCall = true },
                 liveCallBlocked = liveCallBlocked,
                 onChooseModel = { if (setting.isNotConfigured()) openModelConnection() else picker.open() },
+                onExpandInput = { fullscreenRequested = true },
                 onConfigureReasoning = { showReasoningPicker = true },
                 onDismiss = { showFilesSheet = false },
             )
@@ -861,6 +910,7 @@ private fun ChatFilesPickerSheet(
     vm: ChatVM,
     attachmentPickerActions: ChatAttachmentPickerActions,
     onChooseModel: () -> Unit,
+    onExpandInput: () -> Unit,
     onConfigureReasoning: () -> Unit,
     onStartVoiceMode: () -> Unit,
     onStartLiveCall: () -> Unit,
@@ -888,7 +938,10 @@ private fun ChatFilesPickerSheet(
         TextButton(onClick = { dismissAll(); onChooseModel() }, modifier = Modifier.fillMaxWidth()) {
             Text("选择模型 · " + (chatModel?.displayName ?: "未选择"), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (LocalReadingTheme.current.glass && chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
+        TextButton(onClick = { dismissAll(); onExpandInput() }, modifier = Modifier.fillMaxWidth()) {
+            Text("全屏编辑")
+        }
+        if (chatModel?.abilities?.contains(ModelAbility.REASONING) == true) {
             TextButton(onClick = { dismissAll(); onConfigureReasoning() }, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.setting_provider_page_reasoning) + " · " + assistant.reasoningLevel.name)
             }
@@ -904,10 +957,15 @@ private fun ChatFilesPickerSheet(
         val tavernEnabled = rememberTavernHelperEnabled()
         val scriptJob by vm.conversationJob.collectAsStateWithLifecycle()
         if (rp?.enabled == true && tavernEnabled && scriptJob == null && !inputState.isEditing()) {
-            TavernPageMenu(conversation) { draft ->
-                if (vm.conversation.value == conversation && vm.conversationJob.value == null && !inputState.isEditing()) {
-                    inputState.appendText(draft)
-                    dismissAll()
+            val owner = vm.tavernPageOwner.collectAsStateWithLifecycle().value
+            androidx.compose.runtime.key(owner) {
+                TavernPageMenu(conversation) { draft ->
+                    if (vm.tavernPageOwner.value === owner && vm.conversation.value == conversation &&
+                        vm.conversationJob.value == null && !inputState.isEditing()) {
+                        inputState.appendText(draft)
+                        dismissAll()
+                        me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome.SAVED
+                    } else me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome.REJECTED
                 }
             }
         }
@@ -985,12 +1043,13 @@ private fun ChatFilesPickerSheet(
             chatModel = chatModel,
             mcpManager = vm.mcpManager,
             onCompressContext = vm::handleCompressContext,
-            onUpdateAssistant = vm::updateAssistant,
-            onUpdateWorkspaceCwd = vm::updateWorkspaceCwd,
+            onUpdateAssistant = { vm.updateAssistant(conversation, assistant, it) },
+            onUpdateWorkspaceCwd = { vm.updateWorkspaceCwd(it, conversation) },
             onUpdateSearchMode = { mode ->
                 vm.updateSearch(
                     enableWebSearch = mode == SearchMode.LOCAL,
                     builtInSearch = mode == SearchMode.BUILT_IN,
+                    expected = conversation,
                 )
             },
             onUpdateSearchService = { index ->
@@ -1038,12 +1097,16 @@ private fun TopBar(
     onExport: () -> Unit,
     onDelete: () -> Unit,
     onHistoryCleanup: (me.rerere.rikkahub.data.model.HistoryCleanupKind) -> Unit,
-    onUpdateTitle: (String) -> Unit
+    onUpdateTitle: (Conversation, String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
-    val titleState = useEditState<String> {
-        onUpdateTitle(it)
+    // Keep the identity from when the sheet was opened, not whichever chat the
+    // same ID happens to point to when the dialog's confirmation later runs.
+    var titleTarget by remember(conversation.id) { mutableStateOf<Conversation?>(null) }
+    val titleState = useEditState<String> { title ->
+        titleTarget?.let { onUpdateTitle(it, title) }
+        titleTarget = null
     }
 
     val effectSetting = LocalReadingTheme.current.inputEffect(settings.displaySetting)
@@ -1100,6 +1163,7 @@ private fun TopBar(
                 Surface(
                     onClick = {
                         if (conversation.messageNodes.isNotEmpty()) {
+                            titleTarget = conversation
                             titleState.open(conversation.title)
                         } else {
                             toaster.show(editTitleWarning, type = ToastType.Warning)
@@ -1130,7 +1194,10 @@ private fun TopBar(
                     Icon(HugeIcons.MessageAdd01, stringResource(R.string.chat_page_new_chat))
                 }
                 ChatPageMenu(
-                    rename = if (identity != null) ({ titleState.open(conversation.title) }) else null,
+                    rename = if (identity != null) ({
+                        titleTarget = conversation
+                        titleState.open(conversation.title)
+                    }) else null,
                     enabled = conversation.messageNodes.isNotEmpty(),
                     onJournal = onJournal.takeUnless { conversation.isolatedStory },
                     onOpenRp = onOpenRp,
@@ -1148,6 +1215,7 @@ private fun TopBar(
         AlertDialog(
             onDismissRequest = {
                 titleState.dismiss()
+                titleTarget = null
             },
             title = {
                 Text(stringResource(R.string.chat_page_edit_title))
@@ -1173,6 +1241,7 @@ private fun TopBar(
                 TextButton(
                     onClick = {
                         titleState.dismiss()
+                        titleTarget = null
                     }
                 ) {
                     Text(stringResource(R.string.chat_page_cancel))

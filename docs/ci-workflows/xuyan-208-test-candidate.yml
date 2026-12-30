@@ -1,0 +1,252 @@
+# Archived original build/test recipe. Inert documentation; not an executable public workflow.
+# Saved signing variables are placeholders and no signing material is included.
+name: Xuyan 208 private test candidate (verified and signed)
+on:
+  push:
+    branches: ['build/rp-play-208-test-candidate']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: xuyan-208-test-candidate
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'OWNER/PRIVATE-BUILD' && github.ref == 'refs/heads/build/rp-play-208-test-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare SDK (same versions as RP Play 200)
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "build-tools;37.0.0" "platform-tools" "cmake;3.22.1" "ndk;28.2.13676358"
+          chmod +x gradlew
+          nproc; free -h; df -h /
+      - name: SQLite/schema and synthetic history checks
+        run: |
+          set -euo pipefail
+          python3 scripts/check_memory_migration.py
+          python3 scripts/check_node_recovery.py
+          python3 scripts/eval_history_recall.py > /tmp/xuyan-recall.json
+      - name: All 14 module JVM tests (no live model keys)
+        timeout-minutes: 55
+        run: |
+          set -euo pipefail
+          # Record the exact running test and full assertion details; a deadlocked test must
+          # fail, not silently consume the entire job timeout or prevent all other diagnostics.
+          cat > "$RUNNER_TEMP/xuyan-test-diagnostics.gradle" <<'GRADLE'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  timeout.set(java.time.Duration.ofMinutes(12))
+                  testLogging {
+                      events 'started', 'passed', 'failed', 'skipped'
+                      exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                      showExceptions = true
+                      showCauses = true
+                      showStackTraces = true
+                  }
+              }
+          }
+          GRADLE
+          progress="$RUNNER_TEMP/xuyan-jvm-progress.log"
+          touch "$progress"
+          (
+            dumped=''
+            while sleep 30; do
+              date -u; free -h; df -h /
+              last=$(stat -c %Y "$progress")
+              idle=$(( $(date +%s) - last ))
+              # Only Gradle test workers in this isolated CI job, never the daemon/signing process.
+              workers=$(jcmd -l | awk '/worker[.]org[.]gradle[.]process[.]internal[.]worker[.]GradleWorkerMain/ {print $1}') || workers=''
+              if [[ -n "$workers" && "$idle" -ge 90 && "$dumped" != "$last" ]]; then
+                dumped="$last"
+                echo "TEST_STALL_DIAGNOSTICS idle=${idle}s"
+                tail -n 25 "$progress"
+                for pid in $workers; do timeout 20s jcmd "$pid" Thread.print -l || true; done
+              fi
+              if [[ -n "$workers" && "$idle" -ge 300 ]]; then
+                echo "::error::Test worker produced no progress for ${idle}s; failing stalled worker, not skipping tests."
+                for pid in $workers; do kill -TERM "$pid" 2>/dev/null || true; done
+              fi
+            done
+          ) &
+          mon=$!
+          trap 'kill "$mon" 2>/dev/null || true' EXIT
+          ./gradlew --init-script "$RUNNER_TEMP/xuyan-test-diagnostics.gradle" --no-daemon --no-configuration-cache --max-workers=1 --continue \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 \
+            :app:testGithubDebugUnitTest :ai:testDebugUnitTest :common:testDebugUnitTest \
+            :document:testDebugUnitTest :material3:testDebugUnitTest :mediagen:testDebugUnitTest \
+            :oauth:testDebugUnitTest :s3:testDebugUnitTest :search:testDebugUnitTest \
+            :speech:testDebugUnitTest :terminal:testDebugUnitTest :ui:testDebugUnitTest \
+            :web:testDebugUnitTest :workspace:testDebugUnitTest 2>&1 | tee "$progress"
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          modules = ['app','ai','common','document','material3','mediagen','oauth','s3','search','speech','terminal','ui','web','workspace']
+          # Verified integrated run 52434377485 plus one separate development channel regression.
+          minimum = dict(zip(modules, [980,408,6,21,1,50,9,7,16,48,144,5,1,60], strict=True))
+          totals = {k:0 for k in ['tests','failures','errors','skipped']}
+          for m in modules:
+              files = glob.glob(f'{m}/build/test-results/test*DebugUnitTest/TEST-*.xml')
+              assert files, f'Missing reports: {m}'
+              counts = {k:0 for k in totals}
+              for path in files:
+                  root = ET.parse(path).getroot()
+                  for k in counts:
+                      counts[k] += int(root.get(k,0))
+              print(m, counts)
+              assert counts['tests'] >= minimum[m], f'Regression coverage dropped: {m}'
+              assert counts['skipped'] <= int(m in ('app','document')), f'Unexpected skip in {m}'
+              for k in totals: totals[k] += counts[k]
+          print('FULL_JVM_RESULTS', totals)
+          assert totals['tests'] >= 1756 and totals['failures'] == totals['errors'] == 0
+          assert totals['skipped'] <= 2, f'Unexpected skipped regression tests: {totals}'
+          # Existing 206 feature tests and new sequence harness must be actually run.
+          reports = [ET.parse(p).getroot() for p in glob.glob('*/build/test-results/test*DebugUnitTest/TEST-*.xml')]
+          for expected in ('RpWorldTest','TavernCompatibilityTest','RpNativeStoryTest','ChatImageGenerationTest','RpCardLibraryTest','PortraitConfigTest','DocumentOcrTest','ConversationSequenceInvariantTest','StoryQuestionToolsTest','RpHtmlFragmentInvariantTest','StoryRenderCacheTest','SubagentBatchTest','SubagentProviderBoundaryTest','SubagentIndependentBoundaryTest','RpImportPreflightTest','RpImportIndependentBoundaryTest','RpDiscussionTest','RpTurnReplayTest','QueuedEditPersistenceTest','BackgroundDeliveryTest','WorldFileIndependentBoundaryTest','HybridWorkflowTest','DuplexProviderBoundaryTest','DuplexSessionTest','DuplexStepTest','MessageDeliveryOptionsTest','XuyanUpdateTest','XuyanUpdateMirrorTest','WorldEditorLayoutTest','RpCardContentTest','RpContextBudgetTest','ReadingPaletteTest','ReadingThemeEffectTest','TavernHelperBuiltinTest','RpPresetCompatibilityTest'):
+              found = [r for r in reports if r.get('name','').endswith('.'+expected)]
+              assert found and sum(int(r.get('tests',0)) for r in found) > 0, f'Missing suite: {expected}'
+              assert not any(int(r.get('skipped',0)) for r in found), f'Skipped required suite: {expected}'
+              print('FEATURE_SUITE',expected,sum(int(r.get('tests',0)) for r in found))
+          for expected in ('TavernPresetBridgeTest','TavernMobileViewportTest','RpStaticBeautyTest','CompactStoryForkTest','MemoryRepositoryTest','ComposerDraftStoreTest','CompressionSummaryTest','TerminalReasonTest','DeferredAttachmentContextTest','JsonRequestBodyTest','RpIsolationTest','ForkCopiesTest','ConversationConfigTest','RpLargeCardStreamingTest','RpLargePresetImportTest','TavernAdvancedMvuTest','TavernBrowserCompatibilityTest','TavernDurableCommitTest','OfficialProviderCatalogTest','MarkdownExtensionsTest','StoryMobileUiTest','Xuyan207CrossModeBoundaryAuditTest','Xuyan207UserSequenceAuditTest','Xuyan207AgentRecoveryAuditTest','ConversationAggregateStorageTest'):
+              found = [r for r in reports if r.get('name','').endswith('.'+expected)]
+              assert found and sum(int(r.get('tests',0)) for r in found) > 0, f'Missing 207 suite: {expected}'
+              assert not any(int(r.get('skipped',0)) for r in found), f'Skipped 207 suite: {expected}'
+              print('207_SUITE',expected,sum(int(r.get('tests',0)) for r in found))
+          from pathlib import Path
+          Path('/tmp/xuyan-jvm-summary.md').write_text(f"\n### Build verification / 构建验收\n\n- JVM: {totals['tests']-totals['skipped']} passed / {totals['tests']} total, 0 failures, {totals['skipped']} skipped.\n- Android instrumentation sources compiled in this build; device execution is gated separately.\n", encoding='utf-8')
+          PY
+      - name: Compile Android migration instrumentation (no server emulator)
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=1 \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 \
+            :app:compileGithubDebugAndroidTestKotlin
+      - name: Verify generated database schema is unchanged
+        run: git diff --exit-code -- app/schemas
+      - name: Record exact Android test result and owner-approved private test exception
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEVICE_QA_RUN: '52687886657'
+          DEVICE_QA_SHA: '135aa1f2341f098439f98df65a2bdce9a854c755'
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEVICE_QA_RUN" > /tmp/208-device-run.json
+          test "$(jq -r .head_sha /tmp/208-device-run.json)" = "$DEVICE_QA_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DEVICE_QA_RUN/jobs" > /tmp/208-device-jobs.json
+          jq -e '[.jobs[]|select(.name=="jvm")]|length==1 and all(.[]; .status=="completed" and .conclusion=="success")' /tmp/208-device-jobs.json
+          jq -e '[.jobs[]|select(.name=="device")]|length==1 and all(.[]; .status=="completed" and .conclusion=="failure")' /tmp/208-device-jobs.json
+          printf '\n- Android 11: 37/38 tests passed; WebView 83 interactive page readiness timed out. Known compatibility defect; owner requested a private test APK for real-device validation. NOT a passing device gate or stable release. QA run: %s.\n' "$DEVICE_QA_RUN" >> /tmp/xuyan-jvm-summary.md
+          echo '::warning::Owner-approved private test only: Android 11 WebView 83 interactive page readiness timed out; all other 37 actual device tests passed.'
+      - name: Prepare signing material
+        env:
+          XYUAN_KEYSTORE_B64: ${{ secrets.XYUAN_KEYSTORE_B64 }}
+          XYUAN_KEYSTORE_PASS: ${{ secrets.XYUAN_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          test -n "$XYUAN_KEYSTORE_B64"
+          test -n "$XYUAN_KEYSTORE_PASS"
+          echo "$XYUAN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xuyan.jks"
+          echo "XYUAN_STORE_FILE=$RUNNER_TEMP/xuyan.jks" >> "$GITHUB_ENV"
+          echo "XYUAN_STORE_PASSWORD=$XYUAN_KEYSTORE_PASS" >> "$GITHUB_ENV"
+          echo "XYUAN_KEY_ALIAS=xuyan" >> "$GITHUB_ENV"
+          echo "XYUAN_KEY_PASSWORD=$XYUAN_KEYSTORE_PASS" >> "$GITHUB_ENV"
+      - name: Build signed GitHub release APK (after tests)
+        id: build
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          (while sleep 30; do date -u; free -h; df -h /; done) &
+          mon=$!
+          trap 'kill "$mon" 2>/dev/null || true' EXIT
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=1 \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 :app:assembleGithubRelease
+          cp app/build/outputs/apk/github/release/*arm64-v8a*.apk out/Xuyan-RP-Play-4.0.0-208-arm64.apk
+          cp app/build/outputs/apk/github/release/*universal*.apk out/Xuyan-RP-Play-4.0.0-208-universal.apk
+      - name: Verify app identity, version and signature
+        run: |
+          set -euo pipefail
+          BT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/37.0.0"
+          for f in out/*.apk; do
+            BADGING=$("$BT/aapt2" dump badging "$f")
+            grep -m1 "^package: name='app.xuyan.rpplay1' versionCode='208'" <<< "$BADGING"
+            grep -F "application-label:'续演'" <<< "$BADGING"
+            grep -F "versionName='4.0.0-beta.2'" <<< "$BADGING"
+            case "$f" in
+              *-arm64.apk) grep -Fx "native-code: 'arm64-v8a'" <<< "$BADGING" ;;
+              *-universal.apk) grep -E "^native-code:.*'arm64-v8a'" <<< "$BADGING"; grep -E "^native-code:.*'x86_64'" <<< "$BADGING" ;;
+              *) echo "Unexpected APK: $f"; exit 1 ;;
+            esac
+            python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None' "$f"
+            SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+            if MIN_SDK=$("$SDK/cmdline-tools/latest/bin/apkanalyzer" manifest min-sdk "$f"); then
+              test "$(printf '%s' "$MIN_SDK" | tr -d '[:space:]')" = 26
+              echo "minSdk: 26"
+            else
+              # aapt2 v37 uses minSdkVersion on some builds; older versions use sdkVersion.
+              grep -Ei "^(minSdkVersion|sdkVersion):'26'[[:space:]]*$" <<< "$BADGING"
+            fi
+            CERTS=$("$BT/apksigner" verify --print-certs "$f")
+            grep -F 'certificate SHA-256 digest: a600e3079d136b494f3a15c247c4ae390956563c867487355fa9e3c77ff1a805' <<< "$CERTS"
+          done
+          git diff --exit-code -- app/schemas
+          (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Preserve verified candidate in a private draft (never publish)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "OWNER/PRIVATE-BUILD"
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = "true"
+          tag="rp-play-v4.0.0-208-beta.1-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          python3 - <<'PY'
+          import glob, zipfile, pathlib
+          with zipfile.ZipFile('out/Xuyan-208-test-reports.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+              for p in glob.glob('*/build/test-results/test*DebugUnitTest/TEST-*.xml'):
+                  z.write(p, p)
+              z.write('/tmp/xuyan-jvm-summary.md', 'summary.md')
+          PY
+          cat docs/release-notes/4.0.0-beta.2.md > /tmp/candidate-notes.md
+          printf '\nPrivate draft, not published. Source: %s\n\n' "$GITHUB_SHA" >> /tmp/candidate-notes.md
+          cat /tmp/xuyan-jvm-summary.md >> /tmp/candidate-notes.md
+          printf '\nNot a public release. Install only after a full pre-update backup. Downgrade requires reinstall and restoring the old backup; newer data may be lost.\n' >> /tmp/candidate-notes.md
+          gh release create "$tag" out/*.apk out/SHA256SUMS.txt out/Xuyan-208-test-reports.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+            --title "Xuyan 4.0 Beta 2 (208) - private candidate" --notes-file /tmp/candidate-notes.md
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets,url > /tmp/candidate-meta.json
+          python3 - <<'PY'
+          import json
+          m=json.load(open('/tmp/candidate-meta.json'))
+          assert m['isDraft'] and m['isPrerelease']
+          assert {a['name'] for a in m['assets']} >= {'Xuyan-RP-Play-4.0.0-208-arm64.apk','Xuyan-RP-Play-4.0.0-208-universal.apk','SHA256SUMS.txt','Xuyan-208-test-reports.zip'}
+          print('PRIVATE_DRAFT_URL', m['url'])
+          print('PRIVATE_DRAFT_ASSETS', [(a['name'], a['size']) for a in m['assets']])
+          PY
+      - name: Identify failed synthetic cases
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob('*/build/test-results/*/TEST-*.xml'):
+              for case in ET.parse(path).iter('testcase'):
+                  for failure in case.findall('failure') + case.findall('error'):
+                      print(case.get('classname'), case.get('name'), failure.get('type'))
+                      for line in (failure.text or '').splitlines():
+                          if 'Test.kt:' in line and 'me.rerere.' in line:
+                              print(line[:240]); break
+          PY

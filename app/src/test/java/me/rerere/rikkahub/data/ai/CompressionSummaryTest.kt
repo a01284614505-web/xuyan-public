@@ -8,6 +8,32 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CompressionSummaryTest {
+    @Test fun streamRequiresSuccessfulEndAndIgnoresLateText() = kotlinx.coroutines.runBlocking {
+        val model = me.rerere.ai.provider.Model(modelId = "test")
+        val part = me.rerere.ai.ui.StreamChunk.TextDelta("t", "partial")
+        val done = me.rerere.ai.ui.StreamChunk.Finish("stop")
+        val early = kotlinx.coroutines.flow.flowOf(part)
+        assertEquals(java.io.IOException::class.java, runCatching {
+            early.collectCompressionReply(model)
+        }.exceptionOrNull()?.javaClass)
+        val reply = kotlinx.coroutines.flow.flowOf(part, done, part, done).collectCompressionReply(model)
+        assertEquals("partial", reply.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        assertNull(reply.compressionSummaryOrNull())
+        val complete = kotlinx.coroutines.flow.flowOf(
+            part.copy(text = summaryText), part.copy(text = "\n[End of summary]"), done
+        ).collectCompressionReply(model)
+        assertEquals(summaryText, complete.compressionSummaryOrNull())
+    }
+
+    @Test fun onlyExplicitSuccessfulTerminalReasonsMayCommit() {
+        for (reason in listOf(null, "", "length", "in_progress", "incomplete", "error", "tool_calls")) {
+            org.junit.Assert.assertFalse(isCompleteSummary(reason))
+        }
+        for (reason in listOf("STOP", "completed", "end_turn", "stop_sequence")) {
+            org.junit.Assert.assertTrue(isCompleteSummary(reason))
+        }
+    }
+
     private val summaryText = """
         [Summary of previous conversation]
         ## User Goals

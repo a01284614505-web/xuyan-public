@@ -11,7 +11,7 @@
     <string name="rp_lib_hide">關閉匯入報告</string>
     <string name="rp_lib_added">已加入</string>
     <string name="rp_lib_duplicate">庫中已有</string>
-    <string name="rp_lib_invalid">無法讀取、格式不支援或超限（JSON 2 MiB，PNG 8 MiB）</string>
+    <string name="rp_lib_invalid">無法讀取、格式不支援或超限（JSON %1$d MiB，PNG %2$d MiB）</string>
     <string name="rp_lib_full">卡庫已滿（128 張或 64 MiB）</string>
     <string name="rp_lib_search">名稱、描述或標籤</string>
     <string name="rp_lib_favorites">只看收藏的角色卡</string>

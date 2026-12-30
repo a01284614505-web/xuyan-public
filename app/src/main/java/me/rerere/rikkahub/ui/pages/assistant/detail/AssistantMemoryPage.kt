@@ -124,6 +124,9 @@ fun AssistantMemoryPage(id: String) {
                 },
                 actions = {
                     if (MemoryTab.entries[pagerState.currentPage] == MemoryTab.FILES) {
+                        if (assistant.id.toString() == id && !assistant.useGlobalMemory) {
+                            key(id) { MemoryTransfer(vm, id, assistant.name) }
+                        }
                         IconButton(onClick = { navController.navigate(Screen.MemoryFile(vm.memoryId, null)) }) {
                             Icon(HugeIcons.Add01, contentDescription = stringResource(R.string.add))
                         }

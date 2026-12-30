@@ -20,6 +20,27 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationConfigTest {
+    @Test fun twoSavesSurviveDefaultAndAssistantChanges() = runBlocking {
+        fun role(name: String) = RpConfig(true, basicRpPreset()).withCard(
+            RpCharacterCard("2", RpProfile(character = name, description = "ROLE_$name"), source = JsonObject(emptyMap())),
+        )
+        val first = assistant.copy(rp = role("A"))
+        val second = assistant.copy(id = Uuid.random(), rp = RpConfig())
+        val original = settings(first).copy(assistants = listOf(first, second))
+        val left = conversation(first).bindConfig(original, inheritRp = true)
+        val right = conversation(first).bindConfig(original, inheritRp = true)
+        val changed = original.copy(assistantId = second.id, assistants = listOf(first.copy(rp = role("B")), second))
+        val edited = left.withRpDraft(role("C"), first.presetMessages)
+        val fresh = conversation(first).bindConfig(changed, inheritRp = true)
+        assertFalse(conversation(second).bindConfig(changed, inheritRp = true).config!!.rp.enabled)
+        for ((save, expected) in listOf(edited to "C", right to "A", fresh to "B", right to "A")) {
+            val snapshot = JsonInstant.decodeFromString<ConversationConfig>(JsonInstant.encodeToString(checkNotNull(save.config)))
+            val rp = save.copy(config = snapshot).bindConfig(changed).config!!.rp
+            val sent = assembleRpRequest(rp, listOf(UIMessage.user("turn"))).messages.map { it.toText() }
+            assertEquals(listOf("ROLE_$expected"), sent.filter { it.startsWith("ROLE_") })
+        }
+    }
+
     private val modelA = Model(modelId = "model-a", displayName = "Model A", tools = setOf(BuiltInTools.Search))
     private val modelB = Model(modelId = "model-b", displayName = "Model B")
     private val mcpServer = Uuid.random()

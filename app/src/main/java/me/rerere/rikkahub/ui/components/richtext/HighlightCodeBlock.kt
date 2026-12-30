@@ -115,10 +115,15 @@ fun HighlightCodeBlock(
     }
     val direct = me.rerere.rikkahub.ui.pages.chat.LocalDirectRpMarkup.current
     val interactive = me.rerere.rikkahub.ui.pages.chat.LocalInteractiveStory.current
-    if (interactive != null && completeCodeBlock && normalizedLanguage in setOf("html", "htm", "") &&
-        code.length <= 200000 && code.contains("<script", ignoreCase = true)
+    // RP active markup includes forms, inline handlers, SVG and HTML without
+    // a script tag. A nested disclosure or historical floor must never turn
+    // this into an unrelated unrestricted generic WebView.
+    if (LocalRpReadableMarkup.current && completeCodeBlock &&
+        normalizedLanguage in setOf("html","htm","svg","") &&
+        me.rerere.rikkahub.data.rp.RpStaticBeauty.hasActiveMarkup(code)
     ) {
-        me.rerere.rikkahub.ui.pages.chat.RpOriginalHtmlCard(code, interactive, direct, modifier)
+        me.rerere.rikkahub.ui.pages.chat.RpOriginalHtmlCard(code,
+            interactive.takeIf{code.length<=262144},direct,modifier)
         return
     }
     if (completeCodeBlock && normalizedLanguage in setOf("html", "htm", "svg") && direct) {

@@ -71,7 +71,7 @@ class HybridWorkflowTest {
             override suspend fun generateText(providerSetting: ProviderSetting, messages: List<UIMessage>,
                 params: TextGenerationParams): TextGenerationResult {
                 requests += messages to params.tools.map { it.name }
-                return TextGenerationResult(id = "fake", model = model.modelId, message = reply)
+                return TextGenerationResult(id = "fake", model = model.modelId, message = reply, finishReason = "stop")
             }
             override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>,
                 params: TextGenerationParams): Flow<StreamChunk> = emptyFlow()

@@ -138,6 +138,46 @@ class ConversationRepositoryLoneSurrogateTest {
         assertEquals(before, indexedRowids())
     }
 
+    @Test
+    fun metadataOnlyAggregateEditNeverDeletesMessageNodes() = runBlocking {
+        val previous = Conversation.ofId(
+            Uuid.random(), messages = listOf(MessageNode.of(UIMessage.user("synthetic history"))),
+        )
+        repository.insertConversation(previous)
+        val id = previous.id.toString()
+        val before = database.messageNodeDao().getNodesOfConversation(id)
+        // This database is an isolated temporary instrumentation fixture. The trigger makes
+        // a redundant delete/reinsert fail, without altering application schema or migrations.
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER qa_no_node_delete BEFORE DELETE ON message_node " +
+                "BEGIN SELECT RAISE(ABORT, 'unexpected history rewrite'); END"
+        )
+        try {
+            val changed = previous.copy(title = "metadata only")
+            var committed = false
+            repository.updateConversationTracked(changed, previous) { committed = true }
+            assertTrue(committed)
+            assertEquals("metadata only", repository.getConversationById(previous.id)?.title)
+            assertEquals(before, database.messageNodeDao().getNodesOfConversation(id))
+        } finally {
+            database.openHelper.writableDatabase.execSQL("DROP TRIGGER qa_no_node_delete")
+        }
+    }
+
+    @Test
+    fun historyOnlyWriteToDeletedRowCannotReportSuccess() = runBlocking {
+        val previous = Conversation.ofId(Uuid.random())
+        repository.insertConversation(previous)
+        database.conversationDao().deleteById(previous.id.toString())
+        var committed = false
+        val failure = runCatching {
+            repository.updateConversationTracked(previous.copy(), previous) { committed = true }
+        }
+        assertTrue(failure.isFailure)
+        assertTrue(!committed)
+        assertTrue(repository.getConversationById(previous.id) == null)
+    }
+
     private fun indexedRowids(): List<Long> =
         database.openHelper.readableDatabase.query("SELECT fts_rowid FROM message_fts_rowid ORDER BY fts_rowid").use {
             buildList { while (it.moveToNext()) add(it.getLong(0)) }

@@ -47,6 +47,9 @@ object RpImporter {
             if (unsupported.isNotEmpty()) warnings += "$id：未应用字段 ${unsupported.joinToString()}（保留在源数据）"
             val triggers = p["injection_trigger"]
             require(triggers == null || triggers is JsonArray) { "$id：injection_trigger 必须是数组" }
+            if (triggers is JsonArray && triggers.isNotEmpty()) {
+                warnings += "$id：非空 injection_trigger 已保留在源数据；触发语义尚未实现，运行时暂不注入此条目"
+            }
             RpEntry(
                 identifier = id,
                 name = p.text("name") ?: id,
@@ -60,6 +63,8 @@ object RpImporter {
                 forbidOverrides = p.bool("forbid_overrides"),
             )
         }
+        val triggered = entries.count { it.hasTriggers }
+        if (triggered > 0) warnings.add(0, "$triggered 条包含非空 injection_trigger：已保留但不按触发语义执行；即使开启也暂不注入请求")
         require(entries.map { it.identifier }.distinct().size == entries.size) { "存在重复 identifier，无法安全匹配" }
         val knownIdentifiers = entries.mapTo(hashSetOf()) { it.identifier }
         val orderData = root["prompt_order"]

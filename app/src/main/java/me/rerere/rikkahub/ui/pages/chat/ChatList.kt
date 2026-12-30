@@ -11,6 +11,8 @@ import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -99,7 +102,7 @@ private const val LoadingIndicatorKey = "LoadingIndicator"
 private const val ScrollBottomKey = "ScrollBottomKey"
 
 @Composable
-fun ChatList(
+internal fun ChatList(
     innerPadding: PaddingValues,
     conversation: Conversation,
     state: LazyListState,
@@ -118,12 +121,14 @@ fun ChatList(
     onRecompress: (UIMessage) -> Unit = {},
     onRegenerate: (UIMessage) -> Unit = {},
     onEdit: (UIMessage) -> Unit = {},
+    onQuoteMessage: ((UIMessage) -> Unit)? = null,
     onForkMessage: (UIMessage) -> Unit = {},
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
     onClickSuggestion: (String) -> Unit = {},
     onStoryChoice: (Uuid, String, Boolean, List<Uuid>?) -> Boolean = { _, _, _, _ -> false },
-    onTavernPageAction: suspend (Conversation, Uuid, me.rerere.rikkahub.data.rp.TavernPageMutation?, String?, Boolean, Long) -> Boolean = { _, _, _, _, _, _ -> false },
+    tavernPageOwner: Any,
+    onTavernPageAction: suspend (Conversation, Uuid, me.rerere.rikkahub.data.rp.TavernPageMutation?, String?, Boolean, Long) -> me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome = { _, _, _, _, _, _ -> me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome.REJECTED },
     onRetryTavernMvu: (Uuid) -> Unit = {},
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
@@ -182,11 +187,13 @@ fun ChatList(
                 onRecompress = onRecompress,
                 onRegenerate = onRegenerate,
                 onEdit = onEdit,
+                onQuoteMessage = onQuoteMessage,
                 onForkMessage = onForkMessage,
                 onDelete = onDelete,
                 onUpdateMessage = onUpdateMessage,
                 onClickSuggestion = onClickSuggestion,
                 onStoryChoice = onStoryChoice,
+                tavernPageOwner = tavernPageOwner,
                 onTavernPageAction = onTavernPageAction,
                 onRetryTavernMvu = onRetryTavernMvu,
                 onTranslate = onTranslate,
@@ -267,12 +274,14 @@ private fun ChatListNormal(
     onRecompress: (UIMessage) -> Unit,
     onRegenerate: (UIMessage) -> Unit,
     onEdit: (UIMessage) -> Unit,
+    onQuoteMessage: ((UIMessage) -> Unit)? = null,
     onForkMessage: (UIMessage) -> Unit,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
     onClickSuggestion: (String) -> Unit,
     onStoryChoice: (Uuid, String, Boolean, List<Uuid>?) -> Boolean,
-    onTavernPageAction: suspend (Conversation, Uuid, me.rerere.rikkahub.data.rp.TavernPageMutation?, String?, Boolean, Long) -> Boolean,
+    tavernPageOwner: Any,
+    onTavernPageAction: suspend (Conversation, Uuid, me.rerere.rikkahub.data.rp.TavernPageMutation?, String?, Boolean, Long) -> me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome,
     onRetryTavernMvu: (Uuid) -> Unit,
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)?,
     onClearTranslation: (UIMessage) -> Unit,
@@ -404,7 +413,24 @@ private fun ChatListNormal(
 
         val rp = conversation.config?.rp?.enabled == true
         val inlineHelper = me.rerere.rikkahub.ui.pages.extensions.rememberTavernHelperEnabled()
-        val inlineTrust = remember(conversation.id, conversation.config?.rp?.card?.source, conversation.config?.rp?.preset?.source, inlineHelper) { mutableStateListOf<String>() }
+        val inlineTrust = remember(tavernPageOwner, conversation.id, conversation.createAt, conversation.assistantId,
+            conversation.config?.rp?.card?.source, conversation.config?.rp?.preset?.source, inlineHelper) { mutableStateListOf<String>() }
+        // At most one actual browser surface active: the tail, or a deliberately
+        // opened historical floor. A same-ID replacement gets fresh ownership.
+        var openHistoricalSource by remember(conversation.id,conversation.createAt,conversation.assistantId,inlineHelper){
+            mutableStateOf<Uuid?>(null)
+        }
+        LaunchedEffect(conversation.messageNodes,openHistoricalSource){
+            if(openHistoricalSource!=null&&conversation.currentMessages.none{it.id==openHistoricalSource})openHistoricalSource=null
+        }
+        LaunchedEffect(openHistoricalSource){
+            val source=openHistoricalSource?:return@LaunchedEffect
+            val nodeId=conversation.messageNodes.firstOrNull{it.currentMessage.id==source}?.id?:return@LaunchedEffect
+            delay(500)
+            snapshotFlow{state.layoutInfo.visibleItemsInfo.any{it.key==nodeId}}.collect{visible->
+                if(!visible&&openHistoricalSource==source)openHistoricalSource=null
+            }
+        }
         val replay = rememberStoryReplay(conversation, loading)
         // Keep recently rendered history stable when LazyColumn drops and recreates
         // off-screen rows. Never substitute raw parts for an already-rendered cached row.
@@ -477,6 +503,23 @@ private fun ChatListNormal(
                     val original = node.currentMessage
                     val generatingNode = loading && !compressing && !waitingForInput && index == activeReplyIndex
                     val finished = !generatingNode
+                    val canTavernPanel = original.rpMvuPendingFrom == null && inlineHelper && rp && finished &&
+                        !loading && !compressing && !selectionState.selecting &&
+                        original.role == me.rerere.ai.core.MessageRole.ASSISTANT && !original.isContextCheckpoint &&
+                        (!original.isSynthetic || original.isRpOpening) && !conversation.isAwaitingToolApproval
+                    var browserRequest by remember(original.id,conversation.createAt,conversation.assistantId) {
+                        mutableStateOf<Pair<Int,String>?>(null)
+                    }
+                    val browserBring=remember(original.id){BringIntoViewRequester()}
+                    val browserScope=rememberCoroutineScope()
+                    val openBrowser:(String?)->Unit={code->
+                        if(code!=null)browserRequest=((browserRequest?.first?:0)+1) to code else browserRequest=null
+                        openHistoricalSource=if(index==lastMessageIndex)null else original.id
+                        browserScope.launch{
+                            withFrameNanos{}
+                            try{browserBring.bringIntoView()}catch(_:IllegalStateException){}
+                        }
+                    }
                     val depth = renderDepths?.get(index) ?: 0
                     val renderKey = renderConfig?.takeIf { finished && !original.isContextCheckpoint &&
                         (!original.isSynthetic || original.isRpOpening) }?.let { StoryRenderKey(it, original, depth) }
@@ -504,13 +547,14 @@ private fun ChatListNormal(
                         CompositionLocalProvider(
                             LocalInteractiveStory provides if (rp && finished && story?.extensions?.interactiveHtml == true &&
                                 node.role == me.rerere.ai.core.MessageRole.ASSISTANT && !original.isContextCheckpoint
-                            ) InteractiveStory(if (!loading && !compressing && !selectionState.selecting && index == lastMessageIndex) {
+                            ) InteractiveStory(submit=if (!loading && !compressing && !selectionState.selecting && index == lastMessageIndex) {
                                 { action -> when (action) {
                                     is StAction.Send -> onStoryChoice(original.id, action.line, action.asCharacter, null)
                                     is StAction.Draft -> { onClickSuggestion(action.line); true }
                                     StAction.Trigger -> false
                                 } }
-                            } else null) else null,
+                            } else null,openBrowserPage=if(canTavernPanel){{ code->openBrowser(code) }} else null,
+                                useHelper=inlineHelper) else null,
                             me.rerere.rikkahub.ui.components.richtext.LocalRpReadableMarkup provides rp,
                             LocalStaticRpBeauty provides (rp && finished &&
                                 story?.extensions?.let { ext ->
@@ -538,6 +582,7 @@ private fun ChatListNormal(
                                     node.role == me.rerere.ai.core.MessageRole.ASSISTANT && node.messages.size > 1 && !original.isContextCheckpoint) {
                                     { preview = node }
                                 } else null,
+                                onPreviewTavernPage = if(canTavernPanel){{openBrowser(null)}} else null,
                                 renderedParts = rendered?.parts,
                                 onRecompress = { onRecompress(node.currentMessage) },
                                 compressionBusy = loading,
@@ -552,6 +597,8 @@ private fun ChatListNormal(
                                 onEdit = {
                                     onEdit(node.currentMessage)
                                 },
+                                linkConversationId = conversation.id.takeUnless { conversation.isolatedStory },
+                                onQuote = onQuoteMessage?.let { quote -> { quote(node.currentMessage) } },
                                 onFork = {
                                     onForkMessage(node.currentMessage)
                                 },
@@ -584,10 +631,15 @@ private fun ChatListNormal(
                             TextButton(onClick = { onRetryTavernMvu(original.id) }) { Text("重试本楼层 MVU 更新") }
                         }
                     }
-                    if (original.rpMvuPendingFrom == null && inlineHelper && rp && finished && !loading && !compressing && !selectionState.selecting &&
-                        index == lastMessageIndex && original.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
-                        !original.isContextCheckpoint && (!original.isSynthetic || original.isRpOpening) && !conversation.isAwaitingToolApproval) {
-                        TavernInlinePages(conversation, original.id, inlineTrust, onTavernPageAction, onClickSuggestion)
+                    if(canTavernPanel && (openHistoricalSource==original.id ||
+                            openHistoricalSource==null&&index==lastMessageIndex)){
+                        Column(Modifier.fillMaxWidth().bringIntoViewRequester(browserBring)){
+                          androidx.compose.runtime.key(tavernPageOwner) {
+                            TavernInlinePages(conversation,original.id,inlineTrust,onTavernPageAction,onClickSuggestion,
+                                requestedHtml=browserRequest,readOnly=index!=lastMessageIndex,
+                                onClose=if(index!=lastMessageIndex){{openHistoricalSource=null}} else null)
+                          }
+                        }
                     }
                     if (original.proactive || original.sequenceId != null) {
                         Text(
@@ -658,10 +710,12 @@ private fun ChatListNormal(
 
             if (!loading && assistant?.allowConversationSystemPrompt == true && onConversationSystemPromptChange != null) {
                 item(key = "ConversationSystemPrompt") {
-                    ConversationSystemPromptButton(
-                        customSystemPrompt = conversation.customSystemPrompt,
-                        onSystemPromptChange = onConversationSystemPromptChange,
-                    )
+                    androidx.compose.runtime.key(conversation.id, conversation.createAt, conversation.assistantId) {
+                        ConversationSystemPromptButton(
+                            customSystemPrompt = conversation.customSystemPrompt,
+                            onSystemPromptChange = onConversationSystemPromptChange,
+                        )
+                    }
                 }
             }
 

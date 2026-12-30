@@ -92,6 +92,7 @@ import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.getStoredAssistantOf
+import me.rerere.rikkahub.data.model.compactStart
 import me.rerere.rikkahub.data.model.insertContextCheckpoint
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.lastContextTokens
@@ -100,7 +101,6 @@ import me.rerere.rikkahub.data.model.replaceUserRegexes
 import me.rerere.rikkahub.data.model.selectBranch
 import me.rerere.rikkahub.data.model.saveStoryDraft
 import me.rerere.rikkahub.data.model.toMessageNode
-import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withAssistantGreetings
 import me.rerere.rikkahub.data.model.withRpDraft
@@ -109,7 +109,6 @@ import me.rerere.rikkahub.data.model.withRpConfig
 import me.rerere.rikkahub.data.model.pendingCall
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
-import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.data.draft.ComposerDraftStore
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -131,6 +130,9 @@ import me.rerere.rikkahub.data.rp.RpNativeStory
 import me.rerere.rikkahub.data.plugin.TavernHelperPlugin
 import me.rerere.rikkahub.data.rp.TavernRuntime
 import me.rerere.rikkahub.data.rp.TavernRuntimeState
+import me.rerere.rikkahub.data.rp.TavernPresetBridge
+import me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome
+import me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome.*
 import me.rerere.rikkahub.data.rp.TavernMvuPhase
 import me.rerere.rikkahub.data.rp.tavernMvuRevision
 import me.rerere.rikkahub.data.rp.tavernScriptKey
@@ -143,6 +145,7 @@ import me.rerere.rikkahub.data.rp.withTavernCheckpoint
 import me.rerere.rikkahub.data.rp.tavernButtons
 import me.rerere.rikkahub.data.rp.resetTavernState
 import me.rerere.rikkahub.data.rp.tavernFork
+import me.rerere.rikkahub.data.rp.restoreCompactStory
 import me.rerere.rikkahub.data.rp.matchesTavernPage
 import me.rerere.rikkahub.data.rp.applyTavernPageMutation
 import me.rerere.rikkahub.web.BadRequestException
@@ -329,6 +332,7 @@ class ChatService internal constructor(
                 targetScriptId = targetScriptId, mvuData = mvuData,
                 mvuPhase = nativePhase, nativeWritableId = nativeTarget?.id?.takeIf { event != TavernRuntime.INIT || nativePhase != null },
                 pluginAvailable = { plugin.permits(TavernHelperPlugin.snapshot(context)) },
+                conversationId = snapshot.id.toString(),
             )
             val rewriteRejected = result.nativeMessageContent != null && snapshot.currentMessages.firstOrNull {
                 it.id.toString() == nativeTarget?.id
@@ -336,6 +340,7 @@ class ChatService internal constructor(
             val effectiveState = if (rewriteRejected) state else result.state
             val effectiveNative = if (rewriteRejected) nativePlan?.before?.get("stat_data") as? kotlinx.serialization.json.JsonObject else result.nativeMvuState
             val effectiveContent = if (rewriteRejected) null else result.nativeMessageContent
+            val effectivePreset = if (rewriteRejected) null else result.preset
             val prefs = TavernHelperPlugin.preferences(context)
             val installed = session.commitTavernEvent(incarnation) eventCommit@ { latest ->
                 val live = latest.config ?: return@eventCommit null
@@ -359,7 +364,8 @@ class ChatService internal constructor(
                         rpMvuInteractiveAfterBlocks = if (effectiveNative != null) message.rpMvuUpdates.size else message.rpMvuInteractiveAfterBlocks,
                         rpMvuPendingFrom = if (effectiveNative != null) null else message.rpMvuPendingFrom))
                 } else latest
-                val updatedRp = updated.config?.rp ?: rp
+                val previousRp = updated.config?.rp ?: rp
+                val updatedRp = effectivePreset?.let { TavernPresetBridge.install(previousRp, it) } ?: previousRp
                 val updatedHistory = updatedRp.tavernHistory(visibleSnapshot(updated))
                 if (updatedHistory.messages.size != history.messages.size || length > updatedHistory.messages.size) return@eventCommit null
                 updated.copy(config = (updated.config ?: live).copy(rp = updatedRp.withTavernCheckpoint(updatedHistory, length, effectiveState, eventKey,
@@ -875,23 +881,28 @@ class ChatService internal constructor(
     }
 
     /** The native floor click is the sole grant. Validate and publish under the session lock. */
-    internal suspend fun submitTavernPage(expected: Conversation, source: Uuid,
-        mutation: me.rerere.rikkahub.data.rp.TavernPageMutation?, text: String?, signed: Boolean, revision: Long): Boolean {
-        val session = sessionManager.get(expected.id) ?: return false
+    internal fun tavernPageOwner(id: Uuid): StateFlow<Any> = sessionManager.getOrCreate(id).pageOwner
+
+    internal suspend fun submitTavernPageOutcome(owner: Any, expected: Conversation, source: Uuid,
+        mutation: me.rerere.rikkahub.data.rp.TavernPageMutation?, text: String?, signed: Boolean, revision: Long): TavernPageSubmitOutcome {
+        val session = sessionManager.get(expected.id) ?: return REJECTED
+        val incarnation = session.incarnation
         val permission = TavernHelperPlugin.Snapshot(true, revision)
         val prefs = TavernHelperPlugin.preferences(context)
         fun permitted() = permission.permits(TavernHelperPlugin.read(prefs))
-        fun admissible(current: Conversation, basis: Conversation) = permitted() && current.matchesTavernPage(basis, source) &&
+        fun admissible(current: Conversation, basis: Conversation) = permitted() &&
+            sessionManager.get(expected.id) === session && session.pageOwner.value === owner && session.incarnation == incarnation &&
+            current.matchesTavernPage(basis, source) &&
             session.canStartNextTurn && session.submittingMessage == null && session.inbox.state.value.messages.isEmpty() &&
             session.duplexUnread.value.isEmpty() && current.currentMessages.lastOrNull()?.rpMvuPendingFrom == null && (text == null || text.isNotBlank() && text.length <= 4096 &&
                 !text.trimStart().startsWith("/") && !text.contains('\u0000'))
         // No suspend call holds the Java monitor or the plugin monitor. The event mutex keeps
         // registered script updates from racing a reviewed page schema check.
         return session.tavernEventMutex.withLock {
-            if (!synchronized(session) { admissible(session.state.value, expected) }) return@withLock false
+            if (!synchronized(session) { admissible(session.state.value, expected) }) return@withLock REJECTED
             var reviewed = mutation
             if (mutation?.statData != null) {
-                val rp = expected.config?.rp ?: return@withLock false
+                val rp = expected.config?.rp ?: return@withLock REJECTED
                 val selected = rp.tavernHistory(expected.currentMessages)
                 val data = RpMvu.replay(rp, expected.currentMessages)
                 val proposed = mutation.statData
@@ -910,41 +921,58 @@ class ChatService internal constructor(
                     if (rp.enabledTavernScripts().isEmpty()) proposed.also { RpMvu.validateInteractiveState(rp,it) }
                     else {
                         val validation = TavernRuntime.dispatch(runtimeConfig, selected.messages, TavernRuntime.MVU_PAGE_VALIDATE,
-                            mvuData = snapshots, nativeWritableId = source.toString(), pluginAvailable = ::permitted)
-                        if (validation.errors.isNotEmpty() || validation.mvuAborted) return@withLock false
-                        validation.nativeMvuState ?: return@withLock false
+                            mvuData = snapshots, nativeWritableId = source.toString(), pluginAvailable = ::permitted,
+                            conversationId = expected.id.toString())
+                        if (validation.errors.isNotEmpty() || validation.mvuAborted) return@withLock REJECTED
+                        validation.nativeMvuState ?: return@withLock REJECTED
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { return@withLock false }
+                catch (_: Exception) { return@withLock REJECTED }
                 reviewed = mutation.copy(statData = normalized)
             }
             if (reviewed == null) {
-                return@withLock TavernHelperPlugin.commitIfCurrent(context, permission) {
+                val accepted = TavernHelperPlugin.commitIfCurrent(context, permission) {
                     synchronized(session) {
                         if (!admissible(session.state.value, expected)) false
                         else if (text == null) true else sendStoryChoice(expected.id, source, text, signed)
                     }
                 } ?: false
+                return@withLock if (!accepted) REJECTED else if (text == null) SAVED else QUEUED
             }
             var committedBasis: Conversation? = null
             val candidate = requireNotNull(reviewed)
             try {
                 // Recheck exact selected history, plugin revision, idle state at durable admission.
                 // commitRpDraft fences competing work and publishes only after Room succeeds.
-                session.commitRpDraft { current ->
+                session.commitRpDraft(onCommitted = { committedBasis = it }) { current ->
                     check(admissible(current, expected)) { "Page target changed before save" }
-                    current.applyTavernPageMutation(source, candidate).also { committedBasis = it }
+                    current.applyTavernPageMutation(source, candidate)
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { return@withLock false }
-            if (text == null) return@withLock true
-            val basis = committedBasis ?: return@withLock false
-            TavernHelperPlugin.commitIfCurrent(context, permission) {
-                synchronized(session) {
-                    if (!admissible(session.state.value, basis)) false
-                    else sendStoryChoice(expected.id, source, text, signed)
+            } catch (e: CancellationException) {
+                // Once the durable admission succeeded, cancellation never retries either operation.
+                val basis = committedBasis
+                if (text != null && basis != null)
+                    addError(IllegalStateException("页面状态已保存，但剧情消息因操作取消未提交。"), expected.id)
+                throw e
+            }
+            catch (e: Exception) {
+                if (committedBasis == null) return@withLock REJECTED
+                addError(IllegalStateException(if (text == null) "页面状态已保存，但后续处理失败。"
+                    else "页面状态已保存，但后续处理失败，剧情消息未提交。", e), expected.id)
+                return@withLock if (text == null) SAVED else SAVED_BUT_CHOICE_NOT_QUEUED
+            }
+            val basis = committedBasis
+            TavernPageSubmitOutcome.afterSave(text != null) {
+                basis != null && text != null && (TavernHelperPlugin.commitIfCurrent(context, permission) {
+                    synchronized(session) {
+                        admissible(session.state.value, basis) && sendStoryChoice(expected.id, source, text, signed)
+                    }
+                } ?: false)
+            }.also { outcome ->
+                if (outcome == SAVED_BUT_CHOICE_NOT_QUEUED) {
+                    addError(IllegalStateException(outcome.feedback), expected.id)
                 }
-            } ?: false
+            }
         }
     }
 
@@ -964,7 +992,10 @@ class ChatService internal constructor(
             session.inbox.resume()
             session.inbox.enqueue(listOf(UIMessagePart.Text(text)), storySource = source, asCharacter = signed,
                 nativeBranch = nativeBranch)
-            return dispatchInbox(conversationId) != null
+            // Enqueue admission already succeeded: a delayed/failed dispatch must not
+            // report rejection and tempt the caller to send the same choice again.
+            try { dispatchInbox(conversationId) } catch (e: Exception) { addError(e, conversationId) }
+            return true
         }
     }
 
@@ -1956,6 +1987,7 @@ class ChatService internal constructor(
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
+                if (it is CancellationException) throw it
                 Log.w(TAG, chatDiagnostic("generateTitle", it))
                 addError(
                     error = it,
@@ -1988,6 +2020,7 @@ class ChatService internal constructor(
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
+                if (it is CancellationException) throw it
                 Log.w(TAG, chatDiagnostic("generateSuggestions", it))
             }
         }
@@ -2277,22 +2310,22 @@ class ChatService internal constructor(
      *
      * @param update 接收会话视角下的助手，返回修改后的助手
      */
-    suspend fun updateChatAssistant(conversationId: Uuid, update: (Assistant) -> Assistant) {
+    suspend fun updateChatAssistant(
+        conversationId: Uuid,
+        expected: Conversation? = null,
+        update: (Assistant) -> Assistant,
+    ) {
         withLoadedSession(conversationId) { session ->
-            val settings = settingsStore.awaitLoaded()
-            val conversation = session.state.value
-            val stored = settings.getStoredAssistantOf(conversation)
-            val updated = update(settings.getAssistantOf(conversation))
-            val assistant = updated.withoutConversationFields(conversation, stored)
-            session.updateMetadata(
-                transform = { it.withAssistantUpdate(updated, settings) },
+            val incarnation = session.incarnation
+            settingsStore.awaitLoaded()
+            check(session.updateAssistantMetadata(
+                getSettings = { settingsStore.settingsFlow.value },
+                update = update,
                 persist = conversationRepo::updateConversationConfig,
-            )
-            if (assistant != stored) {
-                settingsStore.update { latest ->
-                    latest.copy(assistants = latest.assistants.map { if (it.id == assistant.id) assistant else it })
-                }
-            }
+                expectedIncarnation = incarnation,
+                expectedTarget = expected,
+                persistAssistant = settingsStore::update,
+            )) { "会话已切换，配置未保存，请重新打开会话。" }
         }
     }
 
@@ -2304,63 +2337,66 @@ class ChatService internal constructor(
         conversationId: Uuid,
         enableWebSearch: Boolean? = null,
         builtInSearch: Boolean? = null,
+        expected: Conversation? = null,
     ) {
         withLoadedSession(conversationId) { session ->
-            val conversation = session.state.value
-            if (conversation.config != null) {
-                session.updateMetadata(
-                    transform = {
-                        it.copy(
-                            config = it.config?.let { config ->
-                                config.copy(
-                                    enableWebSearch = enableWebSearch ?: config.enableWebSearch,
-                                    builtInSearch = builtInSearch ?: config.builtInSearch,
-                                )
-                            }
+            val incarnation = session.incarnation
+            var legacy = false
+            check(session.updateMetadata(
+                transform = {
+                    it.config?.let { config ->
+                        it.copy(config = config.copy(
+                            enableWebSearch = enableWebSearch ?: config.enableWebSearch,
+                            builtInSearch = builtInSearch ?: config.builtInSearch,
+                        ))
+                    } ?: it
+                },
+                persist = { if (!legacy) conversationRepo.updateConversationConfig(it) },
+                expectedIncarnation = incarnation,
+                admit = {
+                    it.requireChatMetadataTarget(expected)
+                    legacy = it.config == null
+                },
+                afterCommit = { current ->
+                    if (legacy) settingsStore.update { settings ->
+                        // Loaded sessions normally carry a bound config. A legacy
+                        // unbound edit still uses the current assistant/model defaults.
+                        val assistant = settings.getAssistantOf(current)
+                        check(assistant.id == current.assistantId) { "会话所属助手已不存在，请重新选择。" }
+                        val model = settings.getChatModelOf(current)
+                        settings.copy(
+                            assistants = if (enableWebSearch == null) settings.assistants else
+                                settings.assistants.map {
+                                    if (it.id == assistant.id) it.copy(enableWebSearch = enableWebSearch) else it
+                                },
+                            providers = if (builtInSearch == null || model == null) settings.providers else
+                                settings.providers.map { provider ->
+                                    provider.editModel(model.copy(
+                                        tools = if (builtInSearch) model.tools + BuiltInTools.Search else model.tools - BuiltInTools.Search,
+                                    ))
+                                },
                         )
-                    },
-                    persist = conversationRepo::updateConversationConfig,
-                )
-                return@withLoadedSession
-            }
-            settingsStore.update { settings ->
-                val assistant = settings.getAssistantOf(conversation)
-                val model = settings.getChatModelOf(conversation)
-                settings.copy(
-                    assistants = if (enableWebSearch == null) {
-                        settings.assistants
-                    } else {
-                        settings.assistants.map {
-                            if (it.id == assistant.id) it.copy(enableWebSearch = enableWebSearch) else it
-                        }
-                    },
-                    providers = if (builtInSearch == null || model == null) {
-                        settings.providers
-                    } else {
-                        settings.providers.map { provider ->
-                            provider.editModel(
-                                model.copy(
-                                    tools = if (builtInSearch) {
-                                        model.tools + BuiltInTools.Search
-                                    } else {
-                                        model.tools - BuiltInTools.Search
-                                    }
-                                )
-                            )
-                        }
-                    },
-                )
-            }
+                    }
+                },
+            )) { "会话已切换，配置未保存，请重新打开会话。" }
         }
     }
 
     // 工作目录和配置一起按列落库；还没落过库的新会话先留在内存里，发出第一条消息时一起写入
-    suspend fun updateWorkspaceCwd(conversationId: Uuid, workspaceCwd: String?) {
+    suspend fun updateWorkspaceCwd(
+        conversationId: Uuid, workspaceCwd: String?, expected: Conversation? = null,
+    ) {
         withLoadedSession(conversationId) { session ->
-            session.updateMetadata(
+            check(session.updateMetadata(
                 transform = { it.copy(workspaceCwd = workspaceCwd) },
                 persist = conversationRepo::updateConversationConfig,
-            )
+                admit = {
+                    it.requireChatMetadataTarget(expected)
+                    check(expected == null || it.config?.workspaceId == expected.config?.workspaceId) {
+                        "工作区已切换，请重新选择目录。"
+                    }
+                },
+            )) { "会话已切换，配置未保存，请重新打开会话。" }
         }
     }
 
@@ -2439,7 +2475,7 @@ class ChatService internal constructor(
             folderId = source.folderId,
             config = snapshot.copy(rp = RpConfig(), storyFork = null, rpOpeningConsumed = false, wasStory = true,
                 chatWorld = null, writing = null),
-        ).withRpConfig(rp.resetTavernState())
+        ).withRpConfig(rp.copy(compactMvuBaseline = null).resetTavernState())
         val persisted = conversationStore.prepareWrite()(story)
         conversationRepo.insertConversation(persisted)
         if (persisted.config?.rp?.enabledTavernScripts().orEmpty().isNotEmpty()) {
@@ -2490,41 +2526,56 @@ class ChatService internal constructor(
             requestFactory.previewRp(settingsStore.awaitLoaded(), current, safe)
         }
 
-    suspend fun updateConversationSystemPrompt(conversationId: Uuid, systemPrompt: String?) {
+    suspend fun updateConversationSystemPrompt(
+        conversationId: Uuid, systemPrompt: String?, expected: Conversation? = null,
+    ) {
         updateColumn(
             conversationId = conversationId,
+            expected = expected,
+            requirePersisted = false,
             transform = { it.copy(customSystemPrompt = systemPrompt) },
             persist = { conversationRepo.updateCustomSystemPrompt(conversationId, systemPrompt) },
         )
     }
 
-    suspend fun updateTitle(conversationId: Uuid, title: String) {
+    suspend fun updateTitle(
+        conversationId: Uuid, title: String, expected: Conversation? = null,
+        requirePersisted: Boolean = false,
+    ) {
         updateColumn(
             conversationId = conversationId,
+            expected = expected,
+            requirePersisted = requirePersisted,
             transform = { it.copy(title = title) },
             persist = { conversationRepo.updateTitle(conversationId, title) },
         )
     }
 
     /**
-     * 用户在聊天页改的单列字段：已落库的会话只写这一列，生成中也不会顺带写入还没生成完的回复；
-     * 还没落过库的新会话整份落库，留下记录（没有内容的新会话仍然不写）。
+     * A durable title/prompt edit changes one column. Only an explicitly displayed
+     * new draft can be inserted here; a known old ID is not a draft creation request.
      */
     private suspend fun updateColumn(
         conversationId: Uuid,
+        expected: Conversation?,
+        requirePersisted: Boolean,
         transform: (Conversation) -> Conversation,
         persist: suspend () -> Unit,
     ) {
-        withLoadedSession(conversationId) { session ->
-            if (session.existsInDatabase) {
-                session.updateMetadata(transform, persist = { persist() })
-            } else {
-                try {
-                    // For a new conversation, make the first insert and publication one commit.
-                    session.commitNewConversationMetadata(transform)
-                } finally {
-                    dispatchInbox(conversationId)
-                }
+        val allowDraft = expected != null && !requirePersisted
+        withLoadedSession(conversationId, createIfMissing = allowDraft) { session ->
+            val incarnation = session.incarnation
+            val wasDraft = !session.existsInDatabase && allowDraft
+            try {
+                check(session.updateExplicitColumn(
+                    transform = transform,
+                    persist = { persist() },
+                    expectedIncarnation = incarnation,
+                    expectedTarget = expected,
+                    allowDraftInsert = allowDraft,
+                )) { "会话已切换，配置未保存，请重新打开会话。" }
+            } finally {
+                if (wasDraft && session.incarnation == incarnation) dispatchInbox(conversationId)
             }
         }
     }
@@ -2740,24 +2791,49 @@ class ChatService internal constructor(
 
     suspend fun forkConversationAtMessage(
         conversationId: Uuid,
-        messageId: Uuid
+        messageId: Uuid,
+        compact: Boolean = false,
+        expected: Conversation? = null,
     ): Conversation {
         val source = withLoadedSession(conversationId) { it.state.value }
+        check(expected == null || expected == source) { "对话已变化，请重新选择" }
         val existingTitles = conversationRepo.getTitlesOfAssistant(source.assistantId)
-        val fork = source.fork(messageId, existingTitles, copyFile = ::copyChatFile)
-            ?: throw NotFoundException("Message not found")
-        // 新会话直接落库，打开时再从数据库加载
-        val safeFork = fork.config?.let { config ->
-            fork.copy(config = config.copy(rp = config.rp.tavernFork(fork.currentMessages)))
-        } ?: fork
-        val forkConversation = conversationStore.prepareWrite()(safeFork)
-        conversationRepo.insertConversation(forkConversation)
-        memoryConsolidationScheduler.onConversationForked(forkConversation)
-        return forkConversation
+        return withForkCopies(cleanup = { copies ->
+            try {
+                val unused = copies.filterNot { conversationRepo.hasFileReference(it) }.toMutableSet()
+                unused.removeAll(composerDraftStore.referencedFileUrls())
+                sessionManager.snapshot().forEach { session ->
+                    unused.removeAll(session.state.value.files.map { it.toString() }.toSet())
+                    val pending = session.inbox.state.value.messages + listOfNotNull(session.submittingMessage)
+                    unused.removeAll(pending.flatMap { it.parts }.localFileUrls().toSet())
+                }
+                filesManager.deleteChatFiles(unused.map { it.toUri() })
+            } catch (e: Exception) {
+                Log.w(TAG, chatDiagnostic("Failed to verify unused fork attachments", e))
+            }
+        }) { copies ->
+            val safeFork = withContext(Dispatchers.IO) {
+                val fork = source.fork(messageId, existingTitles, compact) { url ->
+                    filesManager.createChatFilesByContents(listOf(url.toUri())) { created ->
+                        copies.created(created.toString())
+                    }.singleOrNull()?.toString() ?: error("无法复制分支附件")
+                } ?: throw NotFoundException("Message not found")
+                val config = fork.config ?: return@withContext fork
+                if (compact && source.isolatedStory) {
+                    fork.restoreCompactStory(source.currentMessages.take(source.compactStart(messageId)))
+                } else fork.copy(config = config.copy(rp = config.rp.tavernFork(fork.currentMessages)))
+            }
+            val forkConversation = conversationStore.prepareWrite()(safeFork)
+            currentCoroutineContext().ensureActive()
+            if (compact || expected != null) withLoadedSession(conversationId) {
+                check(it.state.value == source) { "对话已变化，请重新选择" }
+            }
+            currentCoroutineContext().ensureActive()
+            conversationRepo.insertConversationTracked(forkConversation) { copies.commit() }
+            memoryConsolidationScheduler.onConversationForked(forkConversation)
+            forkConversation
+        }
     }
-
-    private fun copyChatFile(url: String): String =
-        filesManager.createChatFilesByContents(listOf(url.toUri())).firstOrNull()?.toString() ?: url
 
     suspend fun selectMessageNode(
         conversationId: Uuid,

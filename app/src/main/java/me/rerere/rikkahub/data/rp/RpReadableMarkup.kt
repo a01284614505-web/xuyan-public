@@ -11,9 +11,9 @@ internal object RpReadableMarkup {
     private val opaqueHtml = Regex("""(?is)<(script|style|pre|code|textarea|template)\b[^>]*>.*?(?:</\1\s*>|\z)""")
 
     /** Mask ignored regions with identical UTF-16 offsets (including newlines). */
-    fun maskCode(source: String): String {
+    fun maskMarkdownCode(source: String): String {
         var opened: String? = null
-        val masked = source.split('\n').joinToString("\n") { line ->
+        return source.split('\n').joinToString("\n") { line ->
             val old = opened
             val delimiter = fence.find(line)?.groupValues?.get(1)
             if (old != null) {
@@ -25,9 +25,10 @@ internal object RpReadableMarkup {
                 " ".repeat(line.length)
             } else inlineCode.replace(line) { " ".repeat(it.value.length) }
         }
-        return opaqueHtml.replace(masked) { region ->
+    }
+
+    fun maskCode(source: String): String = opaqueHtml.replace(maskMarkdownCode(source)) { region ->
             region.value.map { if (it == '\n') '\n' else ' ' }.joinToString("")
-        }
     }
 
     sealed interface Node {
@@ -126,12 +127,14 @@ internal object RpReadableMarkup {
 
     sealed interface ImageSource {
         data class Remote(val url: String, val host: String) : ImageSource
+        data class InlineRaster(val source: String) : ImageSource
         data class Workspace(val path: String) : ImageSource
         data object Unavailable : ImageSource
     }
 
     /** No arbitrary file/content/data/scheme access; only the bound workspace or user-approved HTTPS. */
     fun imageSource(raw: String): ImageSource {
+        if(RpStaticBeauty.isAllowedInlineRaster(raw))return ImageSource.InlineRaster(raw)
         if (raw.length !in 1..4096 || raw.any { it.isISOControl() || it == '\\' }) return ImageSource.Unavailable
         val uri = runCatching { URI(raw.replace(" ", "%20")) }.getOrNull() ?: return ImageSource.Unavailable
         if (uri.scheme.equals("https", true) && uri.host != null && uri.userInfo == null)

@@ -62,6 +62,29 @@ class AgentLoopTest {
         hooks: AgentHooks = this.hooks,
     ) = runAgent(request, hooks).toList()
 
+    @Test fun interruptedAttemptsNeverCommitOrExecute() = runTest {
+        var executed = 0
+        val tools = listOf(tool("write") { executed++; ok() })
+        provider.stream { text("early EOF") }
+        provider.stream { text("partial"); emit(StreamChunk.Finish(null)) }
+        provider.stream { text("truncated"); emit(StreamChunk.Finish("length")) }
+        provider.stream { emit(StreamChunk.ToolCallStart("id", "write")); finish() }
+        provider.stream { toolCall("id", "write"); emit(StreamChunk.Finish("incomplete")) }
+        provider.stream { finish(); text("late") }
+        repeat(6) {
+            assertTrue(runCatching { runToEnd(request(tools = tools)) }.exceptionOrNull() is IllegalStateException)
+        }
+        assertEquals(6, provider.requests.size)
+        assertEquals(0, executed)
+        assertTrue(hooks.newPartsFrom.isEmpty())
+    }
+
+    @Test fun missingNonStreamingReasonCannotCommit() = runTest {
+        provider.result(UIMessage.assistant("partial"), reason = null)
+        assertTrue(runCatching { runToEnd(request(stream = false)) }.exceptionOrNull() is IllegalStateException)
+        assertTrue(hooks.newPartsFrom.isEmpty())
+    }
+
     // 模拟会改内容的输出转换：给这一步新增的文本加后缀，之前步骤的文本不能被重复处理，也不能漏掉
     private val suffixHooks = object : AgentHooks by hooks {
         override suspend fun finishStep(message: UIMessage, newPartsFrom: Int) = message.copy(
@@ -915,8 +938,8 @@ private class FakeProvider : Provider<ProviderSetting> {
         streams += block
     }
 
-    fun result(message: UIMessage, usage: TokenUsage? = null) {
-        results += TextGenerationResult(id = "result", model = "test-model", message = message, usage = usage)
+    fun result(message: UIMessage, usage: TokenUsage? = null, reason: String? = "stop") {
+        results += TextGenerationResult(id = "result", model = "test-model", message = message, usage = usage, finishReason = reason)
     }
 
     override suspend fun listModels(providerSetting: ProviderSetting): List<Model> = emptyList()

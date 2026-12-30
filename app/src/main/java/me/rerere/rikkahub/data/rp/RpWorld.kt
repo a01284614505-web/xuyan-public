@@ -26,6 +26,8 @@ data class RpWorld(
     val stOrdering: Boolean = false,
     val minActivations: Int = 0,
     val minActivationsDepthMax: Int = 0,
+    // Legacy snapshots have no trustworthy provenance. Never infer it from the display label.
+    val cardBound: Boolean? = null,
 )
 
 @Serializable

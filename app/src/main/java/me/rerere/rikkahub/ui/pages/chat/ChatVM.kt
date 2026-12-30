@@ -54,11 +54,11 @@ import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.SessionActivity
+import me.rerere.rikkahub.service.applyChatEditorChanges
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.utils.UiState
 import me.rerere.rikkahub.utils.UpdateChecker
-import me.rerere.rikkahub.web.ApiException
 import java.util.Locale
 import kotlin.uuid.Uuid
 
@@ -117,7 +117,7 @@ class ChatVM(
         chatService.addConversationReference(_conversationId)
 
         // 初始化对话
-        viewModelScope.launch {
+        launchConversationEdit {
             chatService.initializeConversation(_conversationId)
             recoverComposerDraft()
         }
@@ -233,10 +233,23 @@ class ChatVM(
         }
     }
 
+    /** Surface storage/load errors in this chat instead of crashing the Activity. */
+    private fun launchConversationEdit(block: suspend () -> Unit): Job = viewModelScope.launch {
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            chatService.addError(e, _conversationId)
+        }
+    }
+
     // 聊天页对助手的修改：新会话直接改助手，会话开始后只改当前会话
-    fun updateAssistant(assistant: Assistant) {
-        viewModelScope.launch {
-            chatService.updateChatAssistant(_conversationId) { assistant }
+    fun updateAssistant(expected: Conversation, displayed: Assistant, edited: Assistant) {
+        launchConversationEdit {
+            chatService.updateChatAssistant(_conversationId, expected) {
+                it.applyChatEditorChanges(displayed, edited)
+            }
         }
     }
 
@@ -265,16 +278,16 @@ class ChatVM(
     }
 
     // 设置聊天模型
-    fun setChatModel(model: Model) {
-        viewModelScope.launch {
-            chatService.updateChatAssistant(_conversationId) { it.copy(chatModelId = model.id) }
+    fun setChatModel(model: Model, expected: Conversation = conversation.value) {
+        launchConversationEdit {
+            chatService.updateChatAssistant(_conversationId, expected) { it.copy(chatModelId = model.id) }
         }
     }
 
     // 切换搜索方式
-    fun updateSearch(enableWebSearch: Boolean, builtInSearch: Boolean) {
-        viewModelScope.launch {
-            chatService.updateChatSearch(_conversationId, enableWebSearch, builtInSearch)
+    fun updateSearch(enableWebSearch: Boolean, builtInSearch: Boolean, expected: Conversation = conversation.value) {
+        launchConversationEdit {
+            chatService.updateChatSearch(_conversationId, enableWebSearch, builtInSearch, expected)
         }
     }
 
@@ -311,9 +324,14 @@ class ChatVM(
     /** Transfer ownership to the inbox only after a durable recovery copy exists. */
     fun submitComposer(answer: Boolean = true, interruptJob: Job? = null): Boolean {
         if (inputState.isEditing()) return false
-        val parts = inputState.getContents()
-        if (parts.isEmptyInputMessage()) return false
+        val input = inputState.getContents()
+        if (input.isEmptyInputMessage()) return false
         val draft = inputState.composerDraft()
+        val parts = if (draft.quote == null) input else draft.quote.resolve(conversation.value, input)
+            ?: run {
+                chatService.addError(IllegalStateException("引用已失效，请取消或重新选择"), _conversationId)
+                return false
+            }
         val messageId = Uuid.random()
         if (!composerDraftStore.beginSubmission(_conversationId, messageId, draft)) {
             chatService.addError(IllegalStateException("草稿保存失败，请重试"), _conversationId)
@@ -353,7 +371,7 @@ class ChatVM(
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
         if (parts.isEmptyInputMessage()) return
 
-        viewModelScope.launch {
+        launchConversationEdit {
             chatService.editMessage(_conversationId, messageId, parts)
         }
     }
@@ -378,15 +396,15 @@ class ChatVM(
         }
     }
 
-    suspend fun forkMessage(message: UIMessage): Conversation {
-        return chatService.forkConversationAtMessage(_conversationId, message.id)
+    suspend fun forkMessage(message: UIMessage, compact: Boolean = false, expected: Conversation? = null): Conversation {
+        return chatService.forkConversationAtMessage(_conversationId, message.id, compact, expected)
     }
 
     suspend fun cleanupHistory(kind: me.rerere.rikkahub.data.model.HistoryCleanupKind): Int =
         chatService.cleanupHistory(_conversationId, kind)
 
     fun deleteMessage(message: UIMessage) {
-        viewModelScope.launch {
+        launchConversationEdit {
             chatService.deleteMessage(_conversationId, message)
         }
     }
@@ -442,9 +460,9 @@ class ChatVM(
         }
     }
 
-    fun updateTitle(title: String) {
-        viewModelScope.launch {
-            chatService.updateTitle(_conversationId, title)
+    fun updateTitle(title: String, expected: Conversation = conversation.value) {
+        launchConversationEdit {
+            chatService.updateTitle(_conversationId, title, expected)
         }
     }
 
@@ -478,26 +496,21 @@ class ChatVM(
     }
 
     fun generateTitle(conversation: Conversation, force: Boolean = false) {
-        viewModelScope.launch {
+        launchConversationEdit {
             chatService.generateTitle(conversation.id, force)
         }
     }
 
     fun clearTranslationField(messageId: Uuid) {
-        viewModelScope.launch {
+        launchConversationEdit {
             chatService.clearTranslationField(_conversationId, messageId)
         }
     }
 
     fun selectMessageNode(conversationId: Uuid, nodeId: Uuid, selectIndex: Int, expectedMessageId: Uuid) {
-        viewModelScope.launch {
-            if (_conversationId != conversationId) return@launch
-            try {
-                chatService.selectMessageNode(conversationId, nodeId, selectIndex, expectedMessageId)
-            } catch (e: ApiException) {
-                // 界面上的分支已经过时（比如刚被清理掉），切换不了就算了
-                Log.w(TAG, "selectMessageNode: ${e.message}")
-            }
+        launchConversationEdit {
+            if (_conversationId != conversationId) return@launchConversationEdit
+            chatService.selectMessageNode(conversationId, nodeId, selectIndex, expectedMessageId)
         }
     }
 
@@ -512,16 +525,20 @@ class ChatVM(
         }
     }
 
-    internal suspend fun submitTavernPage(expected: Conversation, source: Uuid,
-        mutation: me.rerere.rikkahub.data.rp.TavernPageMutation?, text: String?, signed: Boolean, revision: Long): Boolean =
-        expected.id == _conversationId && !inputState.isEditing() &&
-            chatService.submitTavernPage(expected, source, mutation, text, signed, revision)
+    internal val tavernPageOwner = chatService.tavernPageOwner(_conversationId)
+
+    internal suspend fun submitTavernPageOutcome(owner: Any, expected: Conversation, source: Uuid,
+        mutation: me.rerere.rikkahub.data.rp.TavernPageMutation?, text: String?, signed: Boolean,
+        revision: Long): me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome =
+        if (expected.id != _conversationId || inputState.isEditing())
+            me.rerere.rikkahub.data.rp.TavernPageSubmitOutcome.REJECTED
+        else chatService.submitTavernPageOutcome(owner, expected, source, mutation, text, signed, revision)
 
     fun sendStoryChoice(source: Uuid, text: String, signed: Boolean, nativeBranch: List<Uuid>? = null): Boolean =
         chatService.sendStoryChoice(_conversationId, source, text, signed, nativeBranch)
 
     fun tavernMessageRendered(messageId: Uuid, user: Boolean, lineage: String) {
-        viewModelScope.launch {
+        launchConversationEdit {
             chatService.tavernMessageRendered(_conversationId, messageId, user, lineage)
         }
     }
@@ -567,15 +584,15 @@ class ChatVM(
         return chatService.previewConversationRp(conversationId, expected, rp)
     }
 
-    fun updateConversationSystemPrompt(systemPrompt: String?) {
-        viewModelScope.launch {
-            chatService.updateConversationSystemPrompt(_conversationId, systemPrompt)
+    fun updateConversationSystemPrompt(systemPrompt: String?, expected: Conversation = conversation.value) {
+        launchConversationEdit {
+            chatService.updateConversationSystemPrompt(_conversationId, systemPrompt, expected)
         }
     }
 
-    fun updateWorkspaceCwd(workspaceCwd: String?) {
-        viewModelScope.launch {
-            chatService.updateWorkspaceCwd(_conversationId, workspaceCwd)
+    fun updateWorkspaceCwd(workspaceCwd: String?, expected: Conversation = conversation.value) {
+        launchConversationEdit {
+            chatService.updateWorkspaceCwd(_conversationId, workspaceCwd, expected)
         }
     }
 

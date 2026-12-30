@@ -12,6 +12,7 @@ import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.repository.ConversationStorageException
 import me.rerere.rikkahub.data.repository.conversationRowContentChanged
+import me.rerere.rikkahub.data.repository.conversationHistoryNeedsRewrite
 import me.rerere.rikkahub.data.repository.conversationRowTooLarge
 import me.rerere.rikkahub.data.repository.requireConversationConfigReadback
 import me.rerere.rikkahub.data.repository.storageUtf8Bytes
@@ -153,6 +154,11 @@ class ConversationAggregateStorageTest {
         val source = fixture(world("rp", 3), world("chat", 3))
         val history = source.copy(messageNodes = listOf(MessageNode(messages = listOf(UIMessage.user("hi")))))
         assertFalse(conversationRowContentChanged(source, history))
+        assertTrue(conversationHistoryNeedsRewrite(source, history))
+        assertTrue(conversationHistoryNeedsRewrite(null, source))
+        assertFalse(conversationHistoryNeedsRewrite(history, history.copy(title = "metadata only")))
+        // New history identity is conservatively persisted, even if equal.
+        assertTrue(conversationHistoryNeedsRewrite(history, history.copy(messageNodes = history.messageNodes.toMutableList())))
         assertTrue(conversationRowContentChanged(null, source))
         assertTrue(conversationRowContentChanged(source, source.copy(customSystemPrompt = "new")))
         assertTrue(conversationRowContentChanged(source, source.copy(config = ConversationConfig())))

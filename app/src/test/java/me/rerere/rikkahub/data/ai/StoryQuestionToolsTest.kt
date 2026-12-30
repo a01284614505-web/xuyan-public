@@ -47,7 +47,7 @@ class StoryQuestionToolsTest {
                 val message = if (requests.size == 1) {
                     UIMessage.assistant("").copy(parts = listOf(UIMessagePart.Tool("ask-1", "ask_user", arguments)))
                 } else UIMessage.assistant("Travel west.")
-                return TextGenerationResult(id = "result", model = model.modelId, message = message)
+                return TextGenerationResult(id = "result", model = model.modelId, message = message, finishReason = "stop")
             }
             override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>,
                 params: TextGenerationParams): Flow<StreamChunk> = emptyFlow()

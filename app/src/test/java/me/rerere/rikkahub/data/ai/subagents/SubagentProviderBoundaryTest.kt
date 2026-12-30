@@ -204,7 +204,7 @@ class SubagentProviderBoundaryTest {
         object : Provider<ProviderSetting> {
             override suspend fun listModels(providerSetting: ProviderSetting) = emptyList<Model>()
             override suspend fun generateText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams) =
-                TextGenerationResult("fake", "fake", run(providerSetting, messages, params))
+                TextGenerationResult("fake", "fake", run(providerSetting, messages, params), finishReason = "stop")
             override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams): Flow<StreamChunk> =
                 error("Worker should use exactly one non-streaming request")
         }

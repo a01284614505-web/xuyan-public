@@ -4,9 +4,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import coil3.compose.AsyncImage
 import me.rerere.rikkahub.data.rp.RpReadableMarkup
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -40,7 +43,7 @@ internal fun RpReadableContent(
                 key(node.offset) { renderMarkdown(node.text, Modifier.fillMaxWidth()) }
             }
             is RpReadableMarkup.Node.Fold -> key(node.offset, node.summary, node.open) {
-                var expanded by remember(node.open) { mutableStateOf(node.open) }
+                var expanded by rememberSaveable(node.open) { mutableStateOf(node.open) }
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -48,7 +51,8 @@ internal fun RpReadableContent(
                 ) {
                     Column(Modifier.padding(8.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }.padding(6.dp),
+                            Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role = Role.Button) { expanded = !expanded }
+                                .semantics { stateDescription=if(expanded)"已展开" else "已折叠" }.padding(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(if (expanded) "▾" else "▸")
@@ -59,7 +63,7 @@ internal fun RpReadableContent(
                                 }
                             }
                         }
-                        if (expanded) CompositionLocalProvider(LocalInteractiveStory provides null, LocalDirectRpMarkup provides false) {
+                        if (expanded) CompositionLocalProvider(LocalDirectRpMarkup provides false) {
                             val foldedModifier = Modifier.fillMaxWidth().padding(start = 5.dp, top = 4.dp)
                             if (renderNested != null) renderNested(node.body, foldedModifier)
                             else RpReadableContent(node.body, foldedModifier, renderMarkdown, depth + 1)
@@ -87,6 +91,11 @@ internal fun RpSafeImage(raw: String, alt: String?, modifier: Modifier = Modifie
     val source = remember(raw) { RpReadableMarkup.imageSource(raw) }
     val workspace = LocalWorkspaceId.current
     val label = alt?.takeIf { it.isNotBlank() } ?: "图片"
+    if(source is RpReadableMarkup.ImageSource.InlineRaster){
+        val safeAlt=label.take(160).replace("&","&amp;").replace("<","&lt;").replace("\"","&quot;")
+        me.rerere.rikkahub.ui.pages.chat.RpDirectMarkupCard("<img src=\""+source.source+"\" alt=\""+safeAlt+"\">",modifier)
+        return
+    }
     var approved by remember(raw, workspace) { mutableStateOf(false) }
     val model: String? = when (source) {
         is RpReadableMarkup.ImageSource.Remote -> source.url.takeIf { approved }
@@ -96,7 +105,7 @@ internal fun RpSafeImage(raw: String, alt: String?, modifier: Modifier = Modifie
                 value = repository.resolveAbsoluteFile(workspace, source.path)?.absolutePath
             }.value
         } else null
-        RpReadableMarkup.ImageSource.Unavailable -> null
+        is RpReadableMarkup.ImageSource.InlineRaster, RpReadableMarkup.ImageSource.Unavailable -> null
     }
     var failed by remember(model) { mutableStateOf(false) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {

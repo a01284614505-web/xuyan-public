@@ -5,7 +5,9 @@ import kotlinx.serialization.json.*
 internal sealed interface TavernBrowserMessage {
     data object Ready : TavernBrowserMessage
     data class Notice(val text: String) : TavernBrowserMessage
-    data class Proposal(val sequence: Int, val mutation: TavernPageMutation?, val draft: String?, val send: StAction.Send?) : TavernBrowserMessage
+    /** Layout reports are untrusted display hints, never gesture or mutation authority. */
+    data class Layout(val height: Int, val canScrollUp: Boolean, val canScrollDown: Boolean, val activeControl: Boolean) : TavernBrowserMessage
+    data class Proposal(val sequence: Int, val mutation: TavernPageMutation?, val draft: String?, val send: StAction.Send?, val review: JsonObject? = null) : TavernBrowserMessage
 }
 
 /** Strict data-only protocol: no method names, file paths, tools, callbacks or string evaluation. */
@@ -37,10 +39,19 @@ internal object TavernBrowserProtocol {
                 "ready" -> TavernBrowserMessage.Ready.takeIf { obj.keys == base }
                 "notice" -> if (obj.keys == base + "text")
                     string("text")?.takeIf { it.length <= 240 }?.let { TavernBrowserMessage.Notice(it.filterNot(Char::isISOControl)) } else null
+                "layout" -> {
+                    if (obj.keys != base + setOf("height","up","down","control")) return null
+                    val height = (obj["height"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                        ?.takeIf { it in 1..100_000 } ?: return null
+                    fun boolean(name: String) = (obj[name] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+                    TavernBrowserMessage.Layout(height, boolean("up") ?: return null,
+                        boolean("down") ?: return null, boolean("control") ?: return null)
+                }
                 "proposal" -> {
                     if (obj.keys.any { it !in base + setOf("seq","mutation","draft","send") }) return null
                     val seq = (obj["seq"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it in 1..1_000_000 } ?: return null
-                    val mutation = obj["mutation"]?.let { TavernPageMutation.parse(it as? JsonObject ?: return null) }
+                    val review = obj["mutation"]?.let { it as? JsonObject ?: return null }
+                    val mutation = review?.let { TavernPageMutation.parse(it) }
                     val draft = obj["draft"]?.let { string("draft")?.takeIf { text ->
                         text.length in 1..4096 && text.isNotBlank() && !text.trimStart().startsWith("/") &&
                             text.none(Char::isISOControl)
@@ -48,7 +59,7 @@ internal object TavernBrowserProtocol {
                     val send = obj["send"]?.let { parseStAction(string("send") ?: return null) as? StAction.Send ?: return null }
                     if (!interactive && (mutation != null || send != null)) return null
                     if (draft != null && send != null || mutation == null && draft == null && send == null) return null
-                    TavernBrowserMessage.Proposal(seq,mutation,draft,send)
+                    TavernBrowserMessage.Proposal(seq,mutation,draft,send,review)
                 }
                 else -> null
             }

@@ -1,0 +1,1 @@
+{"v":1,"session":"fixture","kind":"proposal","seq":1,"mutation":{"chat":{"route":2},"preset":{"order":[{"id":"new","enabled":true},{"id":"old","enabled":false},{"id":"chatHistory","enabled":true}],"entries":[{"id":"new","name":"New","role":"system","position":{"type":"relative"},"content":"EDITED TEXT"}]}},"send":"/send Continue"}

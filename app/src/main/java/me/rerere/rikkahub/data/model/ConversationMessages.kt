@@ -25,7 +25,14 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
         node.copy(messages = nextMessages, selectIndex = if (preservedIndex >= 0) preservedIndex
             else node.selectIndex.coerceIn(nextMessages.indices))
     }
-    val changed = copy(messageNodes = updatedNodes)
+    // Migrate older compact forks which stored their only baseline on the first summary.
+    val legacy = currentMessages.firstOrNull()?.takeIf { it.id == messageId && it.isContextCheckpoint }
+        ?.rpCompactBaseline
+    val migrated = config?.let {
+        if (legacy != null && it.rp.compactMvuBaseline == null) it.copy(rp = it.rp.copy(compactMvuBaseline = legacy))
+        else it
+    }
+    val changed = copy(messageNodes = updatedNodes, config = migrated)
     val originalNode = messageNodes[targetNodeIndex]
     if (originalNode.currentMessage.id != messageId) return changed
     val removedNode = updatedNodes.none { it.id == originalNode.id }

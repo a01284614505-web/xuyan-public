@@ -81,6 +81,8 @@ data class UIMessage(
     // Local RP summary invalidation. Keep the old summary visible, but never send it or
     // let it truncate the selected history. Older saved messages default to valid.
     val contextCheckpointStale: Boolean = false,
+    // Validated local MVU snapshot at the leading summary of a compact story branch.
+    val rpCompactBaseline: kotlinx.serialization.json.JsonObject? = null,
     // Local delivery intent for a user message accepted during an in-progress turn.
     // Preserve long-send (send-only) across approval/process restoration; no provider part.
     val duplexSendOnly: Boolean = false,

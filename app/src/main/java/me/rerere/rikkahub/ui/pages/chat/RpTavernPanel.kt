@@ -21,7 +21,7 @@ import me.rerere.rikkahub.ui.pages.extensions.rememberTavernHelperEnabled
 
 /** Native manager for the current conversation. It does not execute previews or downloads. */
 @Composable
-internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
+internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit, conversationId: String? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tavernEnabled = rememberTavernHelperEnabled()
@@ -36,6 +36,8 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
     var enabling by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<String?>(null) }
     var reviewing by remember { mutableStateOf<String?>(null) }
+    var grantingPreset by remember(conversationId) { mutableStateOf<String?>(null) }
+    var grantingPagePreset by remember(conversationId) { mutableStateOf(false) }
 
     fun inspect(load: suspend () -> RpTavernImporter.Result) {
         if (loading) return
@@ -69,7 +71,7 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
             } catch (unsupported: UnsupportedTavernExtension) {
                 report = "此扩展暂不支持：" + unsupported.message.orEmpty().take(1000)
             } catch (e: Exception) {
-                report = e.message?.take(1200) ?: "无法导入。请检查导出格式及大小限制（每个源码不超过 64 KiB，最多 32 个脚本）。"
+                report = (e.message?.take(1000) ?: "无法导入。请检查导出格式及大小限制（每个源码不超过 ${RpTavernImporter.MAX_SOURCE_BYTES / 1024} KiB，最多 ${RpTavernImporter.MAX_SCRIPTS} 个脚本）。") + "；整批未导入，现有脚本未修改。"
             } finally {
                 loading = false
             }
@@ -129,9 +131,27 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
             Text(if (expanded) "收起 RP 插件与脚本" else "RP 插件与脚本 · ${ext.tavernScripts.size} 个")
         }
         if (expanded) {
+            val registryError = remember(ext.tavernScripts) {
+                runCatching { RpTavernImporter.validateRegistry(ext.tavernScripts) }.exceptionOrNull()?.message
+            }
+            registryError?.let {
+                Text("脚本注册表超出支持范围，所有脚本停止运行：$it。请移除超限脚本后重新启用。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
             if (!tavernEnabled) Text("酒馆助手已全局停用。现有脚本、启用选择和状态仍保留；可在插件页面重新开启。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
             Text("仅此 RP 对话，导入与运行分离。仅支持续演内置的安全脚本接口；需要 DOM、网络、文件、远程依赖或未适配接口的扩展不能完整运行。", style = MaterialTheme.typography.bodySmall)
+            if (conversationId != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("允许互动页面操作当前预设", style = MaterialTheme.typography.bodyMedium)
+                        Text("仅当前会话，页面修改仍须点击确认；可随时撤销。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = ext.tavernPagePresetConversation == conversationId, onCheckedChange = { wanted ->
+                        if (wanted) grantingPagePreset = true else apply(ext.copy(tavernPagePresetConversation = null))
+                    })
+                }
+            }
             TextButton(enabled = !loading, onClick = {
                 scriptsPicker.launch(arrayOf("*/*"))
             }) { Text("导入酒馆助手脚本 JSON") }
@@ -170,17 +190,29 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
                                 }
                                 Switch(
                                     checked = script.enabled,
-                                    enabled = script.enabled || script.blockedReasons.isEmpty(),
+                                    enabled = script.enabled || registryError == null && script.blockedReasons.isEmpty(),
                                     onCheckedChange = { wanted ->
                                         if (wanted) enabling = script.id
                                         else apply(ext.copy(
                                             tavernScripts = ext.tavernScripts.map {
-                                                if (it.id == script.id) it.copy(enabled = false) else it
+                                                if (it.id == script.id) it.copy(enabled = false, presetEditConversation = null) else it
                                             },
                                             tavernRuntimeState = ext.tavernRuntimeState.retainScripts(ext.tavernScripts.filter { it.enabled && it.id != script.id }.mapTo(hashSetOf()) { it.id }), tavernCheckpoints = emptyList(),
                                         ))
                                     },
                                 )
+                            }
+                            if (conversationId != null && script.enabled) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("读取/修改当前预设", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    Switch(checked = script.presetEditConversation == conversationId,
+                                        onCheckedChange = { wanted ->
+                                            if (wanted) grantingPreset = script.id
+                                            else apply(ext.copy(tavernScripts = ext.tavernScripts.map {
+                                                if (it.id == script.id) it.copy(presetEditConversation = null) else it
+                                            }))
+                                        })
+                                }
                             }
                             if (script.blockedReasons.isNotEmpty()) Text(script.blockedReasons.joinToString("；"),
                                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -213,8 +245,8 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
                                 apply(ext.copy(tavernScripts = next))
                                 report = ""
                             }
-                        } catch (_: IllegalArgumentException) {
-                            report = "此会话脚本数量或总大小超出上限。现有脚本未修改。"
+                        } catch (e: IllegalArgumentException) {
+                            report = (e.message ?: "此会话脚本数量或总大小超出上限") + "；整批未导入，现有脚本未修改。"
                         } finally { pendingBefore = null }
                     }
                 }) { Text("导入为禁用状态") }
@@ -223,6 +255,29 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
         dismissButton = { TextButton(onClick = { report = ""; pending = null; pendingBefore = null }) { Text("关闭") } },
     )
 
+    if (grantingPagePreset && conversationId != null) AlertDialog(
+        onDismissRequest = { grantingPagePreset = false },
+        title = { Text("授权当前会话的互动页面？") },
+        text = { Text("已单独批准的互动页面可读取当前预设的提示词和顺序，修改需逐次点击确认。不能访问其他会话、模型设置、凭据、文件或网络。撤销后，新页面不会获得预设数据，旧页面的修改将被拒绝。") },
+        confirmButton = { TextButton(onClick = {
+            apply(ext.copy(tavernPagePresetConversation = conversationId)); grantingPagePreset = false
+        }) { Text("仅此会话授权") } },
+        dismissButton = { TextButton(onClick = { grantingPagePreset = false }) { Text("取消") } },
+    )
+    ext.tavernScripts.firstOrNull { it.id == grantingPreset && it.enabled }?.let { script ->
+        AlertDialog(
+            onDismissRequest = { grantingPreset = null },
+            title = { Text("授权 ${script.name} 操作预设？") },
+            text = { Text("此脚本可在当前会话的事件与按钮中读取、启停、排序、编辑或新增提示词；成功修改将保存并影响下一次模型请求。不会写其他会话、模型供应商设置、文件或网络。只授权信任的脚本，可随时关闭此项。") },
+            confirmButton = { TextButton(onClick = {
+                if (conversationId != null) apply(ext.copy(tavernScripts = ext.tavernScripts.map {
+                    if (it.id == script.id && it.enabled) it.copy(presetEditConversation = conversationId) else it
+                }))
+                grantingPreset = null
+            }) { Text("授权") } },
+            dismissButton = { TextButton(onClick = { grantingPreset = null }) { Text("取消") } },
+        )
+    }
     ext.tavernScripts.firstOrNull { it.id == enabling }?.let { script ->
         AlertDialog(
             onDismissRequest = { enabling = null },

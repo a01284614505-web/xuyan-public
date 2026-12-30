@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.rp.tavern
 
 import me.rerere.rikkahub.data.rp.TavernSchemaSource
+import me.rerere.rikkahub.data.rp.RpTavernImporter
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -42,7 +43,7 @@ data class TavernExtensionImportResult(
  * use a ZIP containing manifest.json and its local JS entry to import the extension.
  */
 object TavernExtensionImporter {
-    const val MAX_JS_BYTES = 64 * 1024
+    const val MAX_JS_BYTES = RpTavernImporter.MAX_SOURCE_BYTES
     const val MAX_MANIFEST_BYTES = 64 * 1024
     const val MAX_ZIP_BYTES = 2 * 1024 * 1024
     const val MAX_ZIP_EXPANDED_BYTES = 4 * 1024 * 1024
@@ -53,7 +54,7 @@ object TavernExtensionImporter {
         val shortName = fileName.substringAfterLast('/').substringAfterLast('\\').take(240)
         return when (shortName.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
             "js" -> {
-                val bytes = readBounded(input, MAX_JS_BYTES, "JS 文件过大")
+                val bytes = readBounded(input, MAX_JS_BYTES, "JS 文件 $shortName 超过 ${MAX_JS_BYTES / 1024} KiB 上限")
                 inspectSource(shortName.substringBeforeLast('.').ifBlank { "SillyTavern JS" }, null, null,
                     text(bytes), bytes, emptyList(), emptyList())
             }
@@ -147,7 +148,7 @@ object TavernExtensionImporter {
             return inspectSource(name, author, version, null, bytes, notices, reasons)
         }
         if (sourceBytes.size > MAX_JS_BYTES) {
-            reasons += "JS 入口超过 ${MAX_JS_BYTES / 1024} KiB"
+            reasons += "JS 入口 $jsPath：${sourceBytes.size} 字节，超过 ${MAX_JS_BYTES / 1024} KiB 上限"
             return inspectSource(name, author, version, null, bytes, notices, reasons)
         }
         val unused = files.keys.filter { it != entryPath && it != "${prefix}manifest.json" }
@@ -173,8 +174,10 @@ object TavernExtensionImporter {
             val scanned = withoutComments(source)
             reasons += incompatibilities(scanned)
             notices += capabilities(scanned)
+            if (Regex("""\b(?:async|await|Promise)\b""").containsMatchIn(scanned))
+                notices += "支持受限本地 Promise 回调；等待宿主定时器、网络或无限挂起将失败。"
             if (Regex("""\b(?:SillyTavern|TavernHelper|getVariables|eventOn|eventOnce)\b""").containsMatchIn(scanned)) {
-                notices += "脚本使用本地兼容 API；仅续演提供的变量、消息、按钮、事件和只读上下文子集可用。"
+                notices += "脚本使用本地兼容 API；仅续演提供的变量、消息、按钮、事件、授权当前预设及只读上下文子集可用。"
             }
         }
         notices += "静态兼容检查不保证运行成功；仅在用户单独启用并确认后由受限运行时执行。"
@@ -295,6 +298,8 @@ object TavernExtensionImporter {
         if ("triggerSlash" in code) add("仅同步支持单条本地变量命令及按钮 /qr 草稿，不发送消息。")
         if ("_RENDERED" in code || "_rendered" in code) add("渲染事件仅限聊天列表实际显示的新末条消息，不提供 DOM。")
         if ("getAllVariables" in code || "getChatMessages" in code) add("仅读取当前分支选中版本，历史受 128 条和 128 KiB 限制。")
+        if (Regex("""\b(?:getPreset|getLoadedPresetName|getPresetNames|replacePreset|updatePresetWith|updatePreset|setPreset)\b""").containsMatchIn(code))
+            add("当前预设接口需脚本单独授权；仅支持 in_use 的提示词、启用、顺序、内容与位置，修改随当前会话持久保存，不授予模型设置或其他预设权限。")
     }
 
     private fun incompatibilities(code: String) = buildList {
@@ -324,8 +329,9 @@ object TavernExtensionImporter {
         Regex("""\b(?:document|navigator|location|history|localStorage|sessionStorage|indexedDB|HTMLElement|MutationObserver|ResizeObserver|DOMParser|addEventListener|removeEventListener)\b|(?:\bjQuery|\$)\s*\((?!\s*(?:function\b|\(\s*\)\s*=>|[a-zA-Z_]\w*\s*\)))|\bwindow\b(?!\s*\.\s*(?:SillyTavern|TavernHelper)\b)""") to "浏览器 DOM、存储或 jQuery API",
         Regex("""\b(?:setChatMessages|createChatMessages|deleteChatMessages|eventEmit|eventEmitAndWait|registerVariableSchema|replaceScriptInfo)\s*\(|\binclude_swipes\s*:\s*true""") to "改写消息、未选版本或未实现的宿主接口",
         Regex("""\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|ServiceWorker|importScripts|sendBeacon)\b""") to "网络、远程资源或浏览器 Worker",
-        Regex("""\b(?:setTimeout|setInterval|requestAnimationFrame|clearTimeout|clearInterval|cancelAnimationFrame|async|await|Promise)\b""") to "异步回调、定时器或 Promise",
+        Regex("""\b(?:setTimeout|setInterval|requestAnimationFrame|clearTimeout|clearInterval|cancelAnimationFrame)\b""") to "异步宿主定时器",
         Regex("""\beval\s*\(|\b(?:new\s+Function|WebAssembly)\b""") to "动态代码生成或 WebAssembly",
+        Regex("""\b(?:loadPreset|createPreset|createOrReplacePreset|deletePreset|renamePreset)\s*\(""") to "其他命名或全局预设管理未授权",
         Regex("""\b(?:generateRaw|generateQuietPrompt|sendMessage|sendSystemMessage|renderExtensionTemplate(?:Async)?|getRequestHeaders|saveSettingsDebounced|saveChat|extensionSettings|extension_settings|SlashCommand|SlashCommandParser|executeSlashCommands|callGenericPopup|registerFunctionTool|unregisterFunctionTool|registerMacro|unregisterMacro|loadWorldInfo|saveWorldInfo)\b""") to "未实现的 SillyTavern 客户端生成、UI、设置、工具或资源 API",
         Regex("""['"][^'"\r\n]+\.(?:css|html|wasm|mjs|json)(?:[?#][^'"\r\n]*)?['"]""") to "引用外置样式、模板或数据资源",
     )

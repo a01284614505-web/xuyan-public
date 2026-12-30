@@ -198,6 +198,88 @@ class ConversationSessionTest {
     }
 
     @Test
+    fun `changing models on a bound unsaved conversation does not update a missing row`() = runBlocking {
+        val id = Uuid.random()
+        val oldModel = Uuid.random()
+        val selected = Uuid.random()
+        val store = FakeConversationStore()
+        val draft = Conversation.ofId(id, newConversation = true)
+            .copy(config = ConversationConfig(chatModelId = oldModel))
+        val session = ConversationSession(id, draft, this, store, {})
+        session.initialize(load = { null }, create = { draft })
+        session.updateMetadata(
+            transform = { it.copy(config = it.config!!.copy(chatModelId = selected)) },
+            persist = { error("会话已不存在，保存未完成，请重新打开会话。") },
+        )
+        assertFalse(session.existsInDatabase)
+        assertNull(store.persisted)
+        assertEquals(selected, session.state.value.config?.chatModelId)
+        session.flushComposerDraft()
+        assertTrue(session.existsInDatabase)
+        assertEquals(selected, store.persisted?.config?.chatModelId)
+        val reopened = ConversationSession(id, draft, this, store, {})
+        reopened.initialize(load = { store.persisted })
+        assertEquals(selected, reopened.state.value.config?.chatModelId)
+    }
+
+    @Test
+    fun `failed row update on a persisted conversation still refuses the edit`() = runBlocking {
+        val id = Uuid.random()
+        val persisted = Conversation.ofId(id).copy(config = ConversationConfig(chatModelId = Uuid.random()))
+        val store = FakeConversationStore(persisted)
+        val session = ConversationSession(id, persisted, this, store, {})
+        session.initialize(load = { persisted })
+        val failure = runCatching {
+            session.updateMetadata(
+                transform = { it.copy(config = it.config!!.copy(chatModelId = Uuid.random())) },
+                persist = { error("会话已不存在，保存未完成，请重新打开会话。") },
+            )
+        }
+        assertTrue(failure.isFailure)
+        assertEquals(persisted, session.state.value)
+        assertEquals(persisted, store.persisted)
+        assertTrue(session.existsInDatabase)
+    }
+
+    @Test
+    fun `cancelled metadata caller is rejected before any database write`() = runBlocking {
+        val id = Uuid.random()
+        val persisted = Conversation.ofId(id)
+        val store = FakeConversationStore(persisted)
+        val session = ConversationSession(id, persisted, this, store, {})
+        session.initialize(load = { persisted })
+        var writes = 0
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            coroutineContext.cancel()
+            session.updateMetadata(
+                transform = { it.copy(title = "cancelled") },
+                persist = { writes++ },
+            )
+        }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(0, writes)
+        assertEquals(persisted, session.state.value)
+    }
+
+    @Test
+    fun `metadata cannot write before session initialization`() = runBlocking {
+        val id = Uuid.random()
+        val placeholder = Conversation.ofId(id)
+        val session = ConversationSession(id, placeholder, this, FakeConversationStore(), {})
+        var writes = 0
+        val error = runCatching {
+            session.updateMetadata(
+                transform = { it.copy(title = "unloaded") },
+                persist = { writes++ },
+            )
+        }
+        assertTrue(error.isFailure)
+        assertEquals(0, writes)
+        assertEquals(placeholder, session.state.value)
+    }
+
+    @Test
     fun `metadata edits survive reopening and final generation save`() = runBlocking {
         val id = Uuid.random()
         val oldAssistant = Uuid.random()

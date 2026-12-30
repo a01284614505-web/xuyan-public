@@ -26,3 +26,8 @@ This repository is an independent public distribution of Xuyan RP Play 204, deri
 ## 续演 4.0 Beta 1 (207) · 历史测试版 公开发行
 
 公开标签 `rp-play-v4.0.0-207-beta.1-test` 对应原构建 SHA `06d43e52177096d7a51cd9accf7d1270eeb38dfc`。本条为历史预发行，不改变 205 稳定版本；精确运行/构建路径按原 blob 同步（不移植私有 Git 历史），保留既有公开合成测试夹具并排除生成缓存/私人记录。APK SHA-256、验收边界与许可证见 [对应源码](../third_party/CORRESPONDING-SOURCE-207.md)。
+
+
+## 续演 4.0 Beta 2 (208) · 原始测试版（历史保留） 公开发行
+
+公开标签 `rp-play-v4.0.0-208-beta.2-test` 对应原构建 SHA `4bf1d8b2bb5b9cbbcbf578637bc2763597a99833`。本条为历史预发行，不改变 205 稳定版本；精确运行/构建路径按原 blob 同步（不移植私有 Git 历史），保留既有公开合成测试夹具并排除生成缓存/私人记录。APK SHA-256、验收边界与许可证见 [对应源码](../third_party/CORRESPONDING-SOURCE-208.md)。

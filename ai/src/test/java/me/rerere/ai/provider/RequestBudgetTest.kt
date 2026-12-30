@@ -306,7 +306,7 @@ class RequestBudgetTest {
             calls++
             lastMessages = messages
             failure?.let { throw it }
-            return TextGenerationResult("r", "m", UIMessage.assistant("ok"))
+            return TextGenerationResult("r", "m", UIMessage.assistant("ok"), finishReason = "stop")
         }
 
         override suspend fun streamText(providerSetting: ProviderSetting, messages: List<UIMessage>, params: TextGenerationParams): Flow<StreamChunk> {

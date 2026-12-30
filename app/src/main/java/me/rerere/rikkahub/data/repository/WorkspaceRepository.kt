@@ -386,6 +386,15 @@ class WorkspaceRepository(
         outputStream: OutputStream,
     ) = readFromBackend(id) { it.exportFile(area, path, outputStream) }
 
+    suspend fun exportMessageFile(expected: WorkspaceEntity, relative: String, output: OutputStream) {
+        check(expected.type == WorkspaceType.LOCAL.name && expected.root == expected.id)
+        check(dao.getById(expected.id) == expected)
+        runInterruptible(Dispatchers.IO) {
+            copyWorkspaceSnapshot(manager.filesDir(expected.root), relative, output)
+        }
+        check(dao.getById(expected.id) == expected)
+    }
+
     /** 按环境内绝对路径读取文件大小, 本地工作区支持 /workspace、bind mount 与 Rootfs 内部路径 */
     suspend fun absoluteFileSize(
         id: String,

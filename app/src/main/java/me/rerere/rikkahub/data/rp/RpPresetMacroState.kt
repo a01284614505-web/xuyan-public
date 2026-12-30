@@ -63,7 +63,7 @@ private fun RpConfig.findPresetMacroCheckpoint(history: List<UIMessage>): RpPres
     val selected = tavernHistory(history)
     val lineage = selected.lineages
     val valid = checkpoints.takeLast(RpPresetMacroLimits.MAX_CHECKPOINTS).filter { it.presetKey == key && RpPresetMacroLimits.valid(it.values) }
-    val direct = valid.asReversed().filter { it.length in 1 until lineage.size && lineage[it.length] == it.lineage }
+    val direct = valid.asReversed().filter { it.length in lineage.indices && lineage[it.length] == it.lineage }
         .maxByOrNull { it.length }
     // A continuation overwrites the same assistant ID, so the old completed text
     // no longer hashes to its original checkpoint. Recover ONLY a validated
@@ -101,7 +101,7 @@ internal fun RpConfig.forkPresetMacroState(history: List<UIMessage>): RpConfig {
     val lineage = tavernHistory(history).lineages
     val recovered = findPresetMacroCheckpoint(history)
     return copy(extensions = extensions.copy(presetMacroCheckpoints = extensions.presetMacroCheckpoints.takeLast(RpPresetMacroLimits.MAX_CHECKPOINTS).filter {
-        it.presetKey == key && (it == recovered || it.length in 1 until lineage.size && lineage[it.length] == it.lineage) &&
+        it.presetKey == key && (it == recovered || it.length in lineage.indices && lineage[it.length] == it.lineage) &&
             RpPresetMacroLimits.valid(it.values)
     }))
 }
@@ -119,7 +119,7 @@ internal fun RpConfig.withPresetMacroCheckpoint(
     // A continued reply whose old text changed has no matching direct lineage
     // and therefore receives a new checkpoint when needed.
     val previous = extensions.presetMacroCheckpoints.takeLast(RpPresetMacroLimits.MAX_CHECKPOINTS)
-        .asReversed().filter { it.presetKey == key && it.length in 1 until lineage.size &&
+        .asReversed().filter { it.presetKey == key && it.length in lineage.indices &&
             lineage[it.length] == it.lineage && RpPresetMacroLimits.valid(it.values) }.maxByOrNull { it.length }
     if (previous?.values == values) return this
     val next = RpPresetMacroCheckpoint(key, lineage.last(), lineage.lastIndex, values.toMap(),

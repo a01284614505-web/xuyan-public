@@ -70,7 +70,12 @@ internal fun RpExtensionPanel(config: RpConfig, pick: Boolean, picked: () -> Uni
                         val choices = rules.any { it.enabled && it.choiceTemplate }
                         ext.replaceReviewedRules(result) to buildString {
                             appendLine(preflight.describe())
-                            appendLine("共 ${rules.size} 条，启用 ${rules.count { it.enabled }} 条。可替换当前规则或在其后追加。")
+                            appendLine("共 ${rules.size} 条，启用 ${rules.count { it.enabled }} 条。")
+                            if (ext.rules.isEmpty() || RpRegexLimits.canAppend(ext.rules, rules)) {
+                                appendLine("可替换当前规则，已有规则时也可在其后追加。")
+                            } else {
+                                appendLine("追加不可用：合并后将超过 ${RpRegexLimits.MAX_REGISTRY_RULES} 条规则或 ${RpRegexLimits.MAX_REQUEST_RULES} 条请求规则的预算。可取消后删减已有规则，或明确选择替换。")
+                            }
                             if (rules.any { it.staticHtml }) appendLine("HTML/CSS/SVG 美化只用于本机显示。含脚本的大型互动模板仅保留已审核源，需在楼层再次确认才能启动隔离浏览器；不会自动联网。")
                             if (rules.any { it.extendedVisual }) appendLine("高级显示正则将由限时 ECMAScript 匹配器运行；不兼容或超时会保留原文并报告。")
                             if (choices) appendLine(if (rules.first { it.enabled && it.choiceTemplate }.choiceDraft)
@@ -114,7 +119,7 @@ internal fun RpExtensionPanel(config: RpConfig, pick: Boolean, picked: () -> Uni
     var sampleOutput by remember(config, sample) { mutableStateOf<RpView?>(null) }
     Column {
         if (!beautyOnly) {
-        if (allowTavernScripts) RpTavernPanel(config, update)
+        if (allowTavernScripts) RpTavernPanel(config, update, conversationId)
         ToggleRow("互动 HTML · 点击可发送并续写", ext.interactiveHtml) { update(ext.copy(interactiveHtml = it)) }
         if (ext.interactiveHtml) Text("只有原始、完整的 HTML 代码围栏可以手动打开隔离互动预览；静态美化规则不能执行脚本。",
             style = MaterialTheme.typography.bodySmall)
@@ -171,10 +176,12 @@ internal fun RpExtensionPanel(config: RpConfig, pick: Boolean, picked: () -> Uni
                         pending = null
                         if (latestConfig == config) {
                             update(cards)
-                            val added = cards.rules.size - ext.rules.size
                             val active = cards.rules.count { it.staticHtml && it.enabled }
-                            report = "已补入 $added 条静态美化，当前 $active 条已选。保留现有规则及开关；" +
-                                if (!cards.rulesEnabled || !cards.visualRulesEnabled) "美化总开关仍暂停，请按需开启并保存。" else "保存后回复完成时自动匹配。"
+                            report = buildString {
+                                append("本次应用后共 ${cards.rules.size} 条规则，当前 $active 条静态美化已选。保留其他已登记来源；")
+                                append(if (!cards.rulesEnabled || !cards.visualRulesEnabled) "美化总开关仍暂停，请按需开启并保存。" else "保存后回复完成时自动匹配。")
+                                cards.ruleImportIssues.forEach { append("\n" + it) }
+                            }
                         } else report = "设置已改变，请重新补入"
                     } finally { loading = false }
                 }
@@ -263,12 +270,12 @@ internal fun RpExtensionPanel(config: RpConfig, pick: Boolean, picked: () -> Uni
         text = { Text(report, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { pending?.let { value ->
             Row {
-                if (beautyOnly && ext.rules.isNotEmpty() && value.rules.size + ext.rules.size <= 64) {
+                if (beautyOnly && ext.rules.isNotEmpty() && RpRegexLimits.canAppend(ext.rules, value.rules)) {
                     TextButton(onClick = {
                         if (pending === value && latestConfig == pendingBefore) {
                         pending = null
                         val merged = (ext.rules + value.rules).distinctBy {
-                            listOf(it.name, it.expression, it.flags, it.replacement, it.user, it.assistant, it.display, it.request)
+                            it.copy(enabled = false, autoVisualSource = null)
                         }
                         // Keep explicitly imported choice behavior and at most one active choice.
                         var hasChoice = false
@@ -279,7 +286,7 @@ internal fun RpExtensionPanel(config: RpConfig, pick: Boolean, picked: () -> Uni
                         }
                         update(value.copy(rules = normalized, choicesEnabled = hasChoice,
                             visualRulesEnabled = ext.visualRulesEnabled,
-                            ruleImportIssues = (ext.ruleImportIssues + value.ruleImportIssues).distinct().take(64)))
+                            ruleImportIssues = (ext.ruleImportIssues + value.ruleImportIssues).distinct().take(RpRegexLimits.MAX_REGISTRY_RULES * 2)))
                         report = ""
                         } else if (pending === value) { pending = null; report = "草稿已改变，请重新导入" }
                         if (pending == null) pendingBefore = null

@@ -23,3 +23,6 @@ For the 204 release, full third-party license texts and the pinned corresponding
 
 
 - 续演 4.0 Beta 1 (207) · 历史测试版（2026-12-29）：对应源码、修改与第三方许可证见 [207 重建说明](third_party/CORRESPONDING-SOURCE-207.md)。不代表上游官方版本或日常稳定发行。
+
+
+- 续演 4.0 Beta 2 (208) · 原始测试版（历史保留）（2026-12-30）：对应源码、修改与第三方许可证见 [208 重建说明](third_party/CORRESPONDING-SOURCE-208.md)。不代表上游官方版本或日常稳定发行。

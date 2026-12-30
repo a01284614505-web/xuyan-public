@@ -38,7 +38,7 @@ class Xuyan207AgentRecoveryAuditTest {
                 assertTrue(params.tools.isEmpty())
                 assertFalse(messages.any { "PARENT_ONLY" in it.toText() })
                 if ("inspect draft" in input && calls.count { "inspect draft" in it } == 1) throw IOException("offline")
-                return TextGenerationResult("fixture", "fixture", UIMessage.assistant("NEW_EVIDENCE"))
+                return TextGenerationResult("fixture", "fixture", UIMessage.assistant("NEW_EVIDENCE"), finishReason = "stop")
             }
         }
         val gate = SubagentGate()

@@ -372,13 +372,17 @@ class ConversationRepository(
     ) = mutationMutex.withLock {
         database.withTransaction {
             val entity = conversationToConversationEntity(conversation)
-            conversationDAO.update(entity)
+            // Even a history-only update must not report success for a deleted row.
+            // The affected-row count avoids an unnecessary full config readback.
+            check(conversationDAO.update(entity) == 1) { "会话已不存在，保存未完成，请重新打开会话。" }
             if (conversationRowContentChanged(previous, conversation)) {
                 requireReadableConversationRow(entity.id, entity.config)
             }
-            // 删除旧的节点，插入新的节点
-            messageNodeDAO.deleteByConversation(conversation.id.toString())
-            saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
+            if (conversationHistoryNeedsRewrite(previous, conversation)) {
+                // A metadata-only edit must not delete and reinsert every message node.
+                messageNodeDAO.deleteByConversation(conversation.id.toString())
+                saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
+            }
         }
         onCommitted()
         withIndexRecovery { messageFtsManager.indexConversation(conversation) }
@@ -663,16 +667,20 @@ class ConversationRepository(
     }
 
     private suspend fun saveMessageNodes(conversationId: String, nodes: List<MessageNode>) {
-        val entities = nodes.mapIndexed { index, node ->
-            MessageNodeEntity(
-                id = node.id.toString(),
-                conversationId = conversationId,
-                nodeIndex = index,
-                messages = JsonInstant.encodeToString(node.messages).replaceLoneSurrogates(),
-                selectIndex = node.selectIndex
-            )
+        // Keep global indices and the caller's transaction across batches.
+        for (start in nodes.indices step 32) {
+            val end = minOf(start + 32, nodes.size)
+            messageNodeDAO.insertAll((start until end).map { index ->
+                val node = nodes[index]
+                MessageNodeEntity(
+                    id = node.id.toString(),
+                    conversationId = conversationId,
+                    nodeIndex = index,
+                    messages = JsonInstant.encodeToString(node.messages).replaceLoneSurrogates(),
+                    selectIndex = node.selectIndex
+                )
+            })
         }
-        messageNodeDAO.insertAll(entities)
     }
 }
 

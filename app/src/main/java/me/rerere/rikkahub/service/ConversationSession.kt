@@ -69,6 +69,9 @@ class ConversationSession(
     val state: StateFlow<Conversation> = _state.asStateFlow()
     private val initializationMutex = Mutex()
     private val writeMutex = Mutex()
+    // A replacement may have identical contents and therefore no StateFlow emission.
+    private val _pageOwner = MutableStateFlow(Any())
+    internal val pageOwner = _pageOwner.asStateFlow()
     @Volatile private var configDraftSaving = false
 
     @Volatile
@@ -351,17 +354,54 @@ class ConversationSession(
         expected: Conversation,
         world: me.rerere.rikkahub.data.rp.RpWorld?,
         bind: (Conversation) -> Conversation,
-    ) = commitConfigDraft(expected) { current ->
-        check(current.canBindChatWorld())
-        val bound = bind(current)
-        bound.copy(config = checkNotNull(bound.config).copy(chatWorld = world))
+    ) {
+        commitConfigDraft(expected) { current ->
+            check(current.canBindChatWorld())
+            val bound = bind(current)
+            bound.copy(config = checkNotNull(bound.config).copy(chatWorld = world))
+        }
     }
 
-    internal suspend fun commitRpDraft(transform: (Conversation) -> Conversation) =
-        commitConfigDraft(null, transform)
+    internal suspend fun commitRpDraft(onCommitted: (Conversation) -> Unit = {}, transform: (Conversation) -> Conversation) {
+        commitConfigDraft(null, onCommitted = onCommitted, transform = transform)
+    }
 
-    internal suspend fun commitNewConversationMetadata(transform: (Conversation) -> Conversation) =
-        commitConfigDraft(null, transform)
+    /**
+     * A user can explicitly save metadata on a genuine, still-open empty composer.
+     * An old ID alone is not permission to insert/revive a deleted chat. If the
+     * first normal insert wins while this edit waits, use the existing row path.
+     */
+    internal suspend fun updateExplicitColumn(
+        transform: (Conversation) -> Conversation,
+        persist: suspend (Conversation) -> Unit,
+        expectedIncarnation: Int,
+        expectedTarget: Conversation?,
+        allowDraftInsert: Boolean,
+    ): Boolean {
+        if (!existsInDatabase && allowDraftInsert && expectedTarget != null) {
+            val inserted = commitConfigDraft(
+                expected = null,
+                admit = {
+                    if (incarnation != expectedIncarnation) false
+                    else {
+                        it.requireChatMetadataTarget(expectedTarget)
+                        !existsInDatabase
+                    }
+                },
+                transform = transform,
+            )
+            if (inserted) return true
+        }
+        return updateMetadata(
+            transform = transform,
+            persist = persist,
+            expectedIncarnation = expectedIncarnation,
+            admit = {
+                it.requireChatMetadataTarget(expectedTarget)
+                check(existsInDatabase) { "会话已不存在，保存未完成，请重新打开会话。" }
+            },
+        )
+    }
 
     /**
      * Keep a configuration draft private until its history/metadata transaction commits.
@@ -371,14 +411,18 @@ class ConversationSession(
      */
     private suspend fun commitConfigDraft(
         expected: Conversation?,
+        admit: (Conversation) -> Boolean = { true },
+        onCommitted: (Conversation) -> Unit = {},
         transform: (Conversation) -> Conversation,
-    ) {
+    ): Boolean {
         val caller = currentCoroutineContext()
+        caller.ensureActive()
         val prepare = store.prepareWrite()
-        writeMutex.withLock {
+        return writeMutex.withLock {
             val (before, draft) = synchronized(this) {
                 caller.ensureActive()
                 val before = state.value
+                if (!admit(before)) return@withLock false
                 withHybridTarget(expected ?: before) {
                     val draft = prepare(transform(before))
                     require(draft.id == id)
@@ -401,6 +445,7 @@ class ConversationSession(
                             lastWritten = draft
                             existsInDatabase = true
                         }
+                        onCommitted(draft)
                     }
                     store.writeTracked(previous, draft, ::publish)
                     publish()
@@ -408,6 +453,8 @@ class ConversationSession(
             } finally {
                 synchronized(this) { configDraftSaving = false }
             }
+            caller.ensureActive()
+            true
         }
     }
 
@@ -590,22 +637,35 @@ class ConversationSession(
         transform: (Conversation) -> Conversation,
         persist: suspend (Conversation) -> Unit,
         expectedIncarnation: Int = incarnation,
+        admit: (Conversation) -> Unit = {},
+        afterCommit: suspend (Conversation) -> Unit = {},
     ): Boolean {
+        val caller = currentCoroutineContext()
         return writeMutex.withLock {
+            // Cancellation before admission is not a durable user intent. Once admitted,
+            // the checked DB transaction and in-memory publication stay inseparable.
+            caller.ensureActive()
             if (incarnation != expectedIncarnation) return@withLock false
             val (before, updated) = synchronized(this) {
+                check(isInitialized) { "Conversation $id is not loaded yet" }
                 val before = _state.value
+                admit(before)
                 before to transform(before).also { require(it.id == id) }
             }
             // Do not expose a rejected metadata edit. Preserve any history appended while
             // the single-column transaction is running.
             withContext(NonCancellable) {
-                persist(updated)
-                update { latest -> if (latest === before) updated else transform(latest) }
+                // Draft conversations already carry a bound config but have no database row.
+                // Keep the edit in memory until the first insert; database existence is checked
+                // under the same lock as flush(), so a concurrent first save cannot lose it.
+                if (existsInDatabase) persist(updated)
+                val published = update { latest -> if (latest === before) updated else transform(latest) }
+                // Track the actual durable snapshot before any secondary settings write.
+                // Concurrent history changes remain dirty and will be flushed separately.
+                if (existsInDatabase && lastWritten === before) lastWritten = updated
+                afterCommit(published)
             }
-            // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
-            // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
-            if (existsInDatabase && lastWritten === before) lastWritten = updated
+            caller.ensureActive()
             true
         }
     }
@@ -631,6 +691,7 @@ class ConversationSession(
                     _state.value = conversation
                     isInitialized = true
                     incarnation++
+                    _pageOwner.value = Any()
                     duplexRunning = false
                     duplexUnread.value = emptySet()
                     duplexInputKnown.value = emptySet()

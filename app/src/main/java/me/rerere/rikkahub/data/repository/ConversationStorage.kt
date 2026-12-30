@@ -9,6 +9,11 @@ internal fun conversationRowContentChanged(previous: Conversation?, current: Con
         previous.chatSuggestions != current.chatSuggestions || previous.modeInjectionIds != current.modeInjectionIds ||
         previous.lorebookIds != current.lorebookIds || previous.workspaceCwd != current.workspaceCwd
 
+/** A trusted prior durable snapshot shares this immutable message list for metadata-only edits.
+ * A null prior snapshot or a new history list must still trigger the complete write. */
+internal fun conversationHistoryNeedsRewrite(previous: Conversation?, current: Conversation): Boolean =
+    previous == null || previous.messageNodes !== current.messageNodes
+
 /** Actual UTF-8 byte size without allocating an additional giant byte array. */
 internal fun storageUtf8Bytes(value: String): Long {
     var count = 0L

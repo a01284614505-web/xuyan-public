@@ -58,6 +58,27 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
         return memoryDAO.getFile(assistantId, normalized)?.takeIf { it.status == ACTIVE }?.toMemoryFile()
     }
 
+    internal suspend fun previewImport(id: String, bytes: ByteArray): MemoryImport {
+        require(id != GLOBAL_MEMORY_ID)
+        val files = MemoryArchive.decode(bytes)
+        val occupied = memoryDAO.getFilesOfAssistant(id).mapTo(hashSetOf()) { it.path }
+        return MemoryImport(id, files, occupied)
+    }
+
+    internal suspend fun importNew(
+        plan: MemoryImport,
+        transaction: suspend (suspend () -> Unit) -> Unit,
+    ) = writeLock.withLock {
+        require(plan.id != GLOBAL_MEMORY_ID && plan.additions.isNotEmpty())
+        transaction {
+            val occupied = memoryDAO.getFilesOfAssistant(plan.id).mapTo(hashSetOf()) { it.path }
+            check(plan.additions.none { it.path in occupied })
+            memoryDAO.upsertFiles(plan.additions.map {
+                MemoryFileEntity(plan.id, it.path, it.content, System.currentTimeMillis())
+            })
+        }
+    }
+
     internal suspend fun createDraft(memoryId: String) =
         MemoryDraft(memoryId, memoryDAO.getFilesOfAssistant(memoryId))
 

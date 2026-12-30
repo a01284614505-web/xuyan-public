@@ -42,8 +42,8 @@ android {
         manifestPlaceholders["productApplicationLabel"] = if (isRpPlay) "@string/rpplay_application_label" else "@string/xuyan_application_label"
         minSdk = 26
         targetSdk = 37
-        versionCode = if (isRpPlay) 207 else 198
-        versionName = if (isRpPlay) "4.0.0-beta.1" else "3.3.1"
+        versionCode = if (isRpPlay) 208 else 198
+        versionName = if (isRpPlay) "4.0.0-beta.2" else "3.3.1"
 
         buildConfigField("boolean", "UPSTREAM_UPDATES_ENABLED", "false")
         buildConfigField("boolean", "XUYAN_UPDATES_ENABLED", isRpPlay.toString())

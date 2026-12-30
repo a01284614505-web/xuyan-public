@@ -13,6 +13,40 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class DeferredAttachmentContextTest {
+    @Test fun repeatedAttachmentAndPageDoNotConsumeTheNextPageBudget() {
+        val root = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val source = source(File(root, "file.txt").apply { writeText("abcd") })
+            val user = source.copy(parts = source.parts + source.parts.last())
+            val context = DeferredAttachmentContext(root, Uuid.random(), Uuid.random(), true, false)
+            val id = ref(context, listOf(user))
+            val tools = listOf(0, 0, 2).mapIndexed { index, offset ->
+                UIMessagePart.Tool(toolCallId = "call_$index", toolName = DeferredAttachmentContext.READ_TOOL,
+                    input = """{"id":"$id","offset":$offset,"limit":2}""", output = context.read(id, offset, 2))
+            }
+            val history = listOf(user, UIMessage(role = MessageRole.ASSISTANT, parts = tools))
+            val projected = context.project(history, history)
+            assertEquals(1, idPattern.findAll(projected.first().toText()).count())
+            val returned = projected.last().getTools()
+            assertEquals(tools.map { it.toolCallId }, returned.map { it.toolCallId })
+            assertEquals(tools.first().output, returned.first().output)
+            assertTrue(returned[1].output != tools[1].output)
+            assertEquals(tools.last().output, returned.last().output)
+            assertTrue("error" in output(context, id, -1))
+            assertTrue("error" in output(context, id, 0, 2001))
+            assertTrue("error" in output(context, id, 5))
+            val longer = tools[1].copy(input = tools[1].input.replace("limit\":2", "limit\":4"),
+                output = context.read(id, 0, 4))
+            val mixed = listOf(user, history.last().copy(parts = listOf(tools.first(), longer)))
+            assertEquals(longer.output, context.project(mixed, mixed).last().getTools().last().output)
+            val reverse = listOf(user, history.last().copy(parts = listOf(longer, tools.first(), tools.last())))
+            val result = context.project(reverse, reverse).last().getTools()
+            assertTrue(result[1].output != tools.first().output)
+            assertEquals(tools.last().output, result.last().output)
+            assertEquals(3, user.parts.size)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test
     fun attachmentPrefixPreservesPairs() {
         assertEquals("a", "a😀b".attachmentPrefix(2))

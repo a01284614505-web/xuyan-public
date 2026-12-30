@@ -22,6 +22,8 @@ data class RpConfig(
     // Explicit per-card, per-conversation opt-in; old snapshots never apply these prompts.
     val useCardSystemPrompt: Boolean = false,
     val useCardPostHistoryInstructions: Boolean = false,
+    // Conversation state before floor zero, independent of deletable summaries.
+    internal val compactMvuBaseline: JsonObject? = null,
     @kotlinx.serialization.Transient internal val macroSeed: Int? = null,
     @kotlinx.serialization.Transient internal val macroBaseline: Map<String, String>? = null,
     @kotlinx.serialization.Transient internal val macroPickSeed: Int? = null,
@@ -100,13 +102,60 @@ fun basicRpPreset(): RpPreset {
     return RpPreset(entries, listOf(RpOrder("basic", entries.map { RpOrderItem(it.identifier, true) })), "basic", JsonObject(emptyMap()))
 }
 
-fun RpConfig.withCard(value: RpCharacterCard): RpConfig = copy(
+fun RpConfig.withCard(
+    value: RpCharacterCard,
+    keepLegacyWorld: Boolean? = null,
+    keepMvu: Boolean = false,
+): RpConfig = copy(
+    world = world?.takeIf {
+        card == value || it.cardBound == false || (it.cardBound == null && (keepLegacyWorld ?: (card == null)))
+    }?.let { if (keepLegacyWorld == true && it.cardBound == null) it.copy(cardBound = false) else it },
     card = value,
     profile = value.profile.copy(user = profile.user, persona = value.profile.persona.ifBlank { profile.persona }),
     openingIndex = value.openings.indexOfFirst { it.isNotBlank() }.coerceAtLeast(0),
     useCardSystemPrompt = false,
     useCardPostHistoryInstructions = false,
-    extensions = extensions.withPresetCards(value.source, sourceSlot = "card"),
+    extensions = extensions.copy(
+        mvu = if (card == value || keepMvu) extensions.mvu else RpMvuOptions(),
+    ).withPresetCards(value.source, sourceSlot = "card"),
+)
+
+internal fun RpConfig.restoreRole(initial: RpConfig): RpConfig = copy(
+    profile = initial.profile,
+    card = initial.card,
+    openingIndex = initial.openingIndex,
+    useCardSystemPrompt = initial.useCardSystemPrompt,
+    useCardPostHistoryInstructions = initial.useCardPostHistoryInstructions,
+    world = if (card == initial.card || world?.cardBound == false) world else initial.world,
+    extensions = if (card == initial.card) extensions else extensions.replaceVisualSlot(
+        "card", initial.extensions.rules.filter { it.belongsTo("card") },
+        initial.extensions.ruleImportIssues.filter { it.startsWith("[card] ") }.map { it.removePrefix("[card] ") },
+    ).copy(mvu = initial.extensions.mvu),
+)
+
+internal fun RpConfig.replacePreset(value: RpPreset, includeBeauty: Boolean): RpConfig {
+    val next = extensions.copy(
+        interactiveHtml = false, presetSampling = false, bindings = emptyMap(),
+        tavernPagePresetConversation = null, presetMacroCheckpoints = emptyList(),
+    )
+    return copy(
+        enabled = enabled && value.selectedOrder != null,
+        preset = value,
+        extensions = if (includeBeauty) next.withPresetCards(value.source) else next.replaceVisualSlot("preset", emptyList()),
+    )
+}
+
+// The selected card and the manual MVU settings are independent of the old floor journal.
+// Even a disabled MVU can be re-enabled later, so consent must cover the journal itself.
+internal fun RpConfig.requiresHistoryConsent(initial: RpConfig, hasHistory: Boolean): Boolean =
+    hasHistory && card != initial.card
+
+internal fun RpConfig.forIndependentStory(): RpConfig = copy(
+    compactMvuBaseline = null,
+    extensions = resetTavernState().extensions.copy(
+        tavernScripts = extensions.tavernScripts.map { it.copy(enabled = false) },
+        askUserConversation = null, tavernPagePresetConversation = null,
+    ),
 )
 
 /** Keep card indices (including blank entries) so selection is stable across preview and save. */

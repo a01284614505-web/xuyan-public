@@ -27,6 +27,8 @@ data class RpExtensions(
     val bindings: Map<String, String> = emptyMap(),
     // Conversation-owned script registry. No import grants execution permission.
     val tavernScripts: List<RpTavernScript> = emptyList(),
+    // Read/write preset authority for explicitly approved interactive tail pages in this conversation.
+    val tavernPagePresetConversation: String? = null,
     val tavernRuntimeState: TavernRuntimeState = TavernRuntimeState(),
     val tavernCheckpoints: List<TavernCheckpoint> = emptyList(),
     val mvu: RpMvuOptions = RpMvuOptions(),
@@ -68,6 +70,23 @@ data class RpRule(
 data class RpImport<T>(val accepted: List<T>, val issues: List<String>)
 data class RpView(val text: String, val status: String?, val warnings: List<String>)
 
+/**
+ * Source import and per-conversation registry are different limits. A card and a preset
+ * may each carry a full source registry; activating display rules does not grant their
+ * request/interactive counterparts. The separate regex work, output and JS budgets
+ * remain unchanged.
+ */
+internal object RpRegexLimits {
+    const val MAX_SOURCE_RULES = 64
+    const val MAX_REGISTRY_RULES = 2 * MAX_SOURCE_RULES
+    const val MAX_DISPLAY_RULES = MAX_REGISTRY_RULES
+    const val MAX_REQUEST_RULES = 64
+
+    fun canAppend(current: List<RpRule>, incoming: List<RpRule>): Boolean =
+        current.size.toLong() + incoming.size <= MAX_REGISTRY_RULES &&
+            current.count { it.request } + incoming.count { it.request } <= MAX_REQUEST_RULES
+}
+
 private fun JsonObject.string(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
@@ -107,8 +126,8 @@ private fun RpRule.compile(profile: RpProfile = RpProfile("user", "char")): Patt
 
 /** Data-only adapter. The caller shows the draft before copying it into RpConfig. */
 object RpExtensionImporter {
-    private fun <T> parse(items: JsonArray, read: (JsonObject) -> T): RpImport<T> {
-        require(items.size <= 64) { "单次最多导入 64 项" }
+    private fun <T> parse(items: JsonArray, maxItems: Int = 64, read: (JsonObject) -> T): RpImport<T> {
+        require(items.size <= maxItems) { "单次最多导入 $maxItems 项" }
         val issues = mutableListOf<String>()
         val accepted = items.mapIndexedNotNull { i, item ->
             try {
@@ -138,7 +157,7 @@ object RpExtensionImporter {
         }
     }
 
-    fun rules(items: JsonArray, readOnlyProjection: Boolean = false): RpImport<RpRule> = parse(items) { item ->
+    fun rules(items: JsonArray, readOnlyProjection: Boolean = false): RpImport<RpRule> = parse(items, RpRegexLimits.MAX_SOURCE_RULES) { item ->
         val raw = item.string("findRegex") ?: error("缺少 findRegex")
         val slash = raw.lastIndexOf('/').takeIf { raw.startsWith('/') && it > 0 }
         val placement = item["placement"] as? JsonArray ?: error("缺少 placement")
@@ -179,7 +198,8 @@ object RpExtensionImporter {
             "未支持请求宏或未转义动态查找表达式"
         }
         if (escapedMacros) require(anyMacro.findAll(raw).all { roleMacro.matches(it.value) }) { "查找表达式含未知宏" }
-        val staticHtml = !choice && RpStaticBeauty.isTemplate(replace)
+        val staticHtml = !choice && (RpStaticBeauty.isTemplate(replace) ||
+            readOnlyProjection && visual && !prompt && RpStaticBeauty.hasActiveMarkup(replace))
         require(choice || !RpStaticBeauty.hasActiveMarkup(replace) ||
             (readOnlyProjection && staticHtml && visual && !prompt)) { "主动脚本、页面导航或互动模板未执行" }
         require(!staticHtml || visual && !prompt) { "HTML 美化只接受仅显示规则，不会送给模型" }
@@ -195,10 +215,10 @@ object RpExtensionImporter {
         // Browser-only templates retain literal JS/Vue syntax and all handlers.
         // Match the regex with an inert capture probe; never substitute script/attribute text.
         val browserOnly = readOnlyProjection && staticHtml && extraVisual && RpStaticBeauty.hasActiveMarkup(replace) &&
-            (replace.length > 32768 || anyMacro.findAll(replace).any { !roleMacro.matches(it.value) && !it.value.equals("{{match}}", true) } ||
+            (!RpStaticBeauty.isTemplate(replace) || replace.length > 32768 || anyMacro.findAll(replace).any { !roleMacro.matches(it.value) && !it.value.equals("{{match}}", true) } ||
                 Regex("\\$(?![0-9&$]|<[a-zA-Z0-9_]+>)").containsMatchIn(replace))
         require(browserOnly || replace.length <= 32768) { "替换过长" }
-        val replacement = if (extraVisual && !browserOnly) replace.replace(Regex("\\{\\{match}}", RegexOption.IGNORE_CASE)) { "\$0" } else replace
+        val replacement = if (extraVisual && !browserOnly) replace.replace(Regex("\\{\\{match\\}\\}", RegexOption.IGNORE_CASE)) { "\$0" } else replace
         require(choice || browserOnly || (if (extraVisual) {
             anyMacro.findAll(replacement).all { roleMacro.matches(it.value) } &&
                 !Regex("\\$(?![0-9&$]|<[a-zA-Z0-9_]+>)").containsMatchIn(replacement)
@@ -251,29 +271,65 @@ internal fun RpExtensions.withPresetCards(source: JsonObject, sourceSlot: String
     val candidates = parsed.accepted.filter {
         it.display && !it.request && !it.choiceTemplate && !it.extendedRequest && !it.worldInfo
     }
-    // Keep the exact imported order; a new card/preset replaces only its own
-    // auto-staged display rules. Reapplying the same source preserves opt-out.
+    return replaceVisualSlot(sourceSlot, candidates, parsed.issues, parsed.accepted.size > candidates.size)
+}
+
+// Keep the existing serialized single-slot values readable. A shared rule executes just once.
+private const val SHARED_VISUAL = "card+preset"
+
+internal fun RpRule.belongsTo(slot: String) = autoVisualSource == slot || autoVisualSource == SHARED_VISUAL
+
+internal fun RpExtensions.replaceVisualSlot(
+    sourceSlot: String,
+    candidates: List<RpRule>,
+    issues: List<String> = emptyList(),
+    skipped: Boolean = false,
+): RpExtensions {
     fun RpRule.signature() = copy(enabled = false, autoVisualSource = null)
-    val previous = rules.filter { it.autoVisualSource == sourceSlot }.associateBy { it.signature() }
-    val retained = rules.filter { it.autoVisualSource != sourceSlot }
-    val seen = retained.mapTo(mutableSetOf()) { it.signature() }
-    val added = candidates.filter { seen.add(it.signature()) }.map { rule ->
-        (previous[rule.signature()] ?: rule).copy(autoVisualSource = sourceSlot)
+    val other = if (sourceSlot == "card") "preset" else "card"
+    val previous = rules.filter { it.belongsTo(sourceSlot) }.associateBy { it.signature() }
+    val incoming = candidates.mapTo(mutableSetOf()) { it.signature() }
+    val retained = rules.mapNotNull { rule ->
+        when {
+            rule.autoVisualSource == sourceSlot -> null
+            rule.belongsTo(other) -> rule.copy(autoVisualSource = if (rule.signature() in incoming) SHARED_VISUAL else other)
+            else -> rule
+        }
     }
-    val capacity = (64 - retained.size).coerceAtLeast(0)
+    val first = rules.indexOfFirst { it.autoVisualSource == sourceSlot }
+    val insertion = if (first < 0) retained.size else first
+    val seen = retained.mapTo(mutableSetOf()) { it.signature() }
+    val duplicate = mutableListOf<RpRule>()
+    val added = candidates.mapNotNull { rule ->
+        if (!seen.add(rule.signature())) {
+            duplicate += rule
+            null
+        } else (previous[rule.signature()] ?: rule).copy(autoVisualSource = sourceSlot)
+    }
+    val capacity = (RpRegexLimits.MAX_REGISTRY_RULES - retained.size).coerceAtLeast(0)
     val accepted = added.take(capacity)
-    val issues = buildList {
-        if (added.size > capacity) add("规则总数上限为 64，未加入 ${added.size - capacity} 条")
-        if (parsed.accepted.size > candidates.size) add("仅补入显示美化与待确认的浏览器模板；请求规则需从当前角色卡或预设单独审查。")
+    val overflow = added.drop(capacity)
+    val prefix = "[$sourceSlot] "
+    fun RpRule.label() = name.ifBlank { expression.take(80) }
+    val currentIssues = buildList {
+        if (overflow.isNotEmpty()) {
+            add("规则总数预算为 ${RpRegexLimits.MAX_REGISTRY_RULES}，${overflow.size} 条未加入；原始源数据仍保留")
+            overflow.forEach { add("未加入：${it.label()}") }
+        }
+        if (duplicate.isNotEmpty()) {
+            add("${duplicate.size} 条相同规则已登记，未重复执行；原始源数据仍保留")
+            duplicate.forEach { add("重复规则：${it.label()}") }
+        }
+        if (skipped) add("仅补入显示美化与待确认的浏览器模板；请求规则需从当前角色卡或预设单独审查。")
         if (accepted.any { RpStaticBeauty.hasActiveMarkup(it.replacement) })
             add("含脚本/活动控件的模板只保存已审核源；仅在楼层另行确认后才可启动隔离浏览器。")
-        addAll(parsed.issues)
-        addAll(ruleImportIssues)
-    }
+        addAll(issues)
+    }.map { prefix + it }
+    val otherIssues = ruleImportIssues.filterNot { it.startsWith(prefix) || it.startsWith("规则总数上限为 64，") }
     return copy(
-        rules = retained + accepted,
+        rules = retained.take(insertion) + accepted + retained.drop(insertion),
         rulesEnabled = rulesEnabled || (rules.isEmpty() && visualRulesEnabled && accepted.any { it.enabled }),
-        ruleImportIssues = issues.distinct().take(64),
+        ruleImportIssues = (currentIssues + otherIssues).distinct().take(RpRegexLimits.MAX_REGISTRY_RULES * 2),
     )
 }
 
@@ -291,19 +347,23 @@ object RpExtensionEngine {
         }.take(16384)
     }
 
-    private class Pipeline(config: RpConfig, request: Boolean, val warnings: MutableSet<String>,
+    private class Pipeline(config: RpConfig, private val request: Boolean, val warnings: MutableSet<String>,
         private val htmlMarker: String = java.util.UUID.randomUUID().toString(), private val finalizeHtml: Boolean = true) {
         private val profile = config.profile
         private val rules = config.extensions.rules.filter {
             config.extensions.rulesEnabled && it.enabled && !it.browserOnly && !it.choiceTemplate && !it.extendedRequest && !it.extendedVisual &&
                 (if (request) it.request && !it.staticHtml else it.display && config.extensions.visualRulesEnabled)
         }.let {
-            if (it.size > 64) warnings += "仅运行前 64 条正则"
-            it.take(64)
+            val limit = if (request) RpRegexLimits.MAX_REQUEST_RULES else RpRegexLimits.MAX_DISPLAY_RULES
+            // A reviewed request filter must not disappear merely because the registry grew.
+            require(!request || it.size <= limit) { "请求正则超过 $limit 条，未发送，请减少启用规则" }
+            if (it.size > limit) warnings += "仅运行前 $limit 条显示正则，其余 ${it.size - limit} 条未运行"
+            it.take(limit)
         }.mapNotNull {
             try {
                 it to it.compile(profile)
-            } catch (_: RuntimeException) {
+            } catch (error: RuntimeException) {
+                if (request) throw IllegalStateException("请求正则「${it.name}」无效，未发送；请在 RP 美化扩展中检查或关闭该规则", error)
                 warnings += "无效正则，已跳过：" + it.name
                 null
             }
@@ -318,6 +378,7 @@ object RpExtensionEngine {
                 if (depth !in rule.minDepth..rule.maxDepth || (editing && !rule.runOnEdit)) continue
                 if (!(if (user) rule.user else rule.assistant)) continue
                 if (value.length > 65536 || work < value.length + 1) {
+                    if (request) throw IllegalStateException("请求正则「${rule.name}」超过单段 65536 字符或整次请求处理预算，未发送；请调整启用规则或上下文")
                     warnings += "超过正则处理上限，保留原文"
                     return raw
                 }
@@ -351,7 +412,8 @@ object RpExtensionEngine {
                         require(out.length <= 65536)
                     }
                     if (matches > 0) value = out.toString()
-                } catch (_: RuntimeException) {
+                } catch (error: RuntimeException) {
+                    if (request) throw IllegalStateException("请求正则「${rule.name}」替换失败或超过匹配/输出预算，未发送；请检查该规则", error)
                     warnings += "替换失败或超过上限，已跳过：" + rule.name
                 }
             }
@@ -405,12 +467,14 @@ object RpExtensionEngine {
             }
             return viewCompatible(config.copy(extensions = config.extensions.copy(rules = presentation)), raw, user, complete, depth, editing)
         }
-        val rules = config.extensions.rules.filter {
+        val eligible = config.extensions.rules.filter {
             it.enabled && it.display && !it.browserOnly && !it.choiceTemplate && !it.extendedRequest &&
                 depth in it.minDepth..it.maxDepth && (!editing || it.runOnEdit) && (if (user) it.user else it.assistant)
-        }.take(64)
+        }
+        val rules = eligible.take(RpRegexLimits.MAX_DISPLAY_RULES)
         if (rules.none { it.extendedVisual }) return view(config, raw, user, complete, depth, editing)
         val warnings = linkedSetOf<String>()
+        if (eligible.size > rules.size) warnings += "仅运行前 ${rules.size} 条显示正则，其余 ${eligible.size - rules.size} 条未运行"
         val marker = java.util.UUID.randomUUID().toString()
         // At most eight bounded JS evaluations per displayed part. The linear
         // engine is still used for ordinary expressions, preserving import order.

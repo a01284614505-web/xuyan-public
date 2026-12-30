@@ -106,7 +106,7 @@ class HistoryToolsTest {
                         val page = result.jsonObject.getValue("messages").jsonArray.single().jsonObject
                         received.append(page.getValue("text").jsonPrimitive.content)
                         val next = page["next_text_offset"]
-                            ?: return TextGenerationResult("done", "wind", UIMessage.assistant("读完"))
+                            ?: return TextGenerationResult("done", "wind", UIMessage.assistant("读完"), finishReason = "stop")
                         buildJsonObject {
                             put("conversation_id", result.jsonObject.getValue("conversation_id"))
                             put("message_id", page.getValue("message_id"))
@@ -117,7 +117,7 @@ class HistoryToolsTest {
                 val call = UIMessagePart.Tool(toolCallId = "step-$calls",
                     toolName = if (last == null) "conversation_search" else "conversation_read",
                     input = args.toString(), output = emptyList())
-                return TextGenerationResult("call", "wind", UIMessage.assistant("").copy(parts = listOf(call)))
+                return TextGenerationResult("call", "wind", UIMessage.assistant("").copy(parts = listOf(call)), finishReason = "stop")
             }
         }
         val request = AgentRequest(windProvider, ProviderSetting.OpenAI(), listOf(UIMessage.user("找回甲开头的原话")),

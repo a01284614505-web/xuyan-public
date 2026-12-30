@@ -46,9 +46,9 @@ internal object TavernZodLibrary {
 
 /** Local interface substitution, not an HTTP import. Unknown module requests still fail closed. */
 internal object TavernSchemaSource {
-    private val approved = Regex("""(?m)^\s*import\s*\{\s*registerMvuSchema(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*}\s*from\s*['"]https://(?:testingcf\.jsdelivr\.net|cdn\.jsdelivr\.net)/gh/StageDog/tavern_resource(?:@[A-Za-z0-9._-]+)?/dist/util/mvu_zod\.js['"]\s*;?""")
+    private val approved = Regex("""(?m)^\s*import\s*\{\s*registerMvuSchema(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*\}\s*from\s*['"]https://(?:testingcf\.jsdelivr\.net|cdn\.jsdelivr\.net)/gh/StageDog/tavern_resource(?:@[A-Za-z0-9._-]+)?/dist/util/mvu_zod\.js['"]\s*;?""")
     private val localLodash = Regex("""(?m)^\s*import\s+_\s+from\s*['"]lodash['"]\s*;?""")
-    private val localZod = Regex("""(?m)^\s*import\s*\{\s*z\s*}\s*from\s*['"]zod(?:/v4)?['"]\s*;?""")
+    private val localZod = Regex("""(?m)^\s*import\s*\{\s*z\s*\}\s*from\s*['"]zod(?:/v4)?['"]\s*;?""")
     private val schemaExport = Regex("""(?m)^([ \t]*)export\s+(const|let)\s+(Schema)\s*=""")
     fun localize(source: String): String {
         var text = approved.replace(source) { m -> m.groupValues[1].takeIf { it.isNotEmpty() }?.let { "const $it = registerMvuSchema;" }.orEmpty() + "\n" }

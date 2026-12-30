@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.draft.ComposerDraft
 import kotlin.uuid.Uuid
 
 class ChatInputState {
+    var quote by mutableStateOf<me.rerere.rikkahub.data.draft.ReplyQuote?>(null)
     val textContent = TextFieldState()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
@@ -26,12 +27,14 @@ class ChatInputState {
     fun composerDraft(): ComposerDraft = beforeHistoryEdit ?: ComposerDraft(
         text = textContent.text.toString(),
         attachments = messageContent.toList(),
+        quote = quote,
     )
 
     fun restoreComposerDraft(draft: ComposerDraft) {
         if (isEditing()) beforeHistoryEdit = draft else {
             setMessageText(draft.text)
             messageContent = draft.attachments
+            quote = draft.quote
         }
     }
 
@@ -46,6 +49,7 @@ class ChatInputState {
         beforeHistoryEdit = null
         textContent.setTextAndPlaceCursorAtEnd(restore.text)
         messageContent = restore.attachments
+        quote = restore.quote
         editingMessage = null
         editingReasoning = null
         editingParts = null

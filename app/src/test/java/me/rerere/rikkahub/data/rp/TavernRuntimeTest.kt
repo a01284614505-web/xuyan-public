@@ -137,4 +137,51 @@ class TavernRuntimeTest {
             assertEquals(TavernRuntimeState(), result.state)
         }
     }
+
+    private fun scriptWithExactBytes(size: Int, multibyte: Boolean = false): String {
+        val body = "insertOrAssignVariables({large:'ok'},{type:'chat'});"
+        val pad = size - body.length - 4
+        val content = body + "/*" + (if (multibyte) "汉".repeat(pad / 3) + "a".repeat(pad % 3) else "a".repeat(pad)) + "*/"
+        assertEquals(size, content.encodeToByteArray().size)
+        return content
+    }
+
+    @Test(timeout = 60_000) fun largeSyntheticScriptsReachRuntimeWithinSharedBudgetAndConsent() = runBlocking {
+        for (size in listOf(65_535, 65_536, 65_537, 142_948, 105_169, 94_785, 262_144)) {
+            val source = scriptWithExactBytes(size, multibyte = size > 100_000)
+            val active = config(source)
+            var calls = 0
+            val result = TavernRuntime.dispatch(active, messages, TavernRuntime.INIT, evaluator = { code, remaining ->
+                calls++
+                assertTrue(code.contains("insertOrAssignVariables"))
+                assertTrue(remaining in 1L..5000L)
+                """{"result":"{\"variables\":{},\"once\":[],\"buttons\":[]}"}"""
+            })
+            assertEquals("size=$size", 1, calls)
+            assertTrue(result.errors.toString(), result.errors.isEmpty())
+            val inactive = TavernRuntime.dispatch(config(source, enabled = false), messages, TavernRuntime.INIT,
+                evaluator = { _, _ -> error("unconsented source executed") })
+            assertTrue(inactive.state.initialized.isEmpty())
+        }
+        val over = config(scriptWithExactBytes(262_145, true))
+        val invalid = TavernRuntime.dispatch(over, messages, TavernRuntime.INIT,
+            evaluator = { _, _ -> error("over-budget source executed") })
+        assertTrue(invalid.errors["registry"].orEmpty().contains("262145"))
+        assertEquals(over.extensions.tavernRuntimeState, invalid.state)
+    }
+
+    @Test(timeout = 60_000) fun largeApprovedSyntheticSourceActuallyExecutesInQuickJs() = runBlocking {
+        // No user-provided executable code: a single bounded variable write + inert padding.
+        for (size in listOf(142_948, 262_144)) {
+            val result = TavernRuntime.dispatch(config(scriptWithExactBytes(size, multibyte = true)), messages, TavernRuntime.INIT)
+            assertTrue("size=$size: ${result.errors}", result.errors.isEmpty())
+            assertEquals("ok", result.state.promptBindings()["large"])
+        }
+        val source = scriptWithExactBytes(142_948) + "updatePreset({});"
+        val unexpected = TavernRuntime.dispatch(config(source), messages, TavernRuntime.INIT)
+        assertTrue(unexpected.errors.isNotEmpty())
+        assertTrue("failed script must not commit any writes", unexpected.state.variables.isEmpty())
+    }
+
+
 }

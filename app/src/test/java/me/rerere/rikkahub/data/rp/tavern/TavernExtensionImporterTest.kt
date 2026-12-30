@@ -102,7 +102,7 @@ class TavernExtensionImporterTest {
             "module.exports = {};",
             "const tpl = 'settings.html';",
             "SillyTavern.getContext().generateRaw('test');",
-            "async function run() { await foo(); }",
+            "async function run() { await fetch('https://example.invalid'); }",
             "const fn = new Function('return 1');",
             "setInterval(() => {}, 100);"
         )
@@ -112,6 +112,13 @@ class TavernExtensionImporterTest {
             assertNull(result.source)
             assertTrue(code, result.blockingReasons.isNotEmpty())
         }
+    }
+
+    @Test fun localAsyncPresetCompatibilityIsReviewedButRequiresConsent() {
+        val result = inspect("eventOn(tavern_events.MESSAGE_RECEIVED, async () => { await updatePresetWith('in_use', p => p); });")
+        assertTrue(result.supported)
+        assertTrue(result.notices.any { it.contains("单独授权") })
+        assertFalse(inspect("deletePreset('other');").supported)
     }
 
     @Test fun harmlessCommentsAndIdentifiersAreNotMistakenForImportsOrNetwork() {

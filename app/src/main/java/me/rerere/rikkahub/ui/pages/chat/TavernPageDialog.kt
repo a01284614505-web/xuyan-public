@@ -16,9 +16,9 @@ import me.rerere.rikkahub.data.plugin.TavernHelperPlugin
 import me.rerere.rikkahub.data.rp.*
 
 @Composable
-internal fun TavernPageMenu(conversation: Conversation, onDraft: (String) -> Unit) {
+internal fun TavernPageMenu(conversation: Conversation, onDraft: (String) -> TavernPageSubmitOutcome) {
     val rp = conversation.config?.rp ?: return
-    var open by remember(conversation.id, conversation.messageNodes, rp) { mutableStateOf(false) }
+    var open by remember(conversation.id,conversation.createAt,conversation.assistantId,conversation.messageNodes,rp) { mutableStateOf(false) }
     TextButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
         Text("本楼层 · HTML 互动预览")
     }
@@ -116,10 +116,10 @@ internal fun TavernPageMenu(conversation: Conversation, onDraft: (String) -> Uni
                             selected != null && run && browser -> item {
                                 TavernBrowserReadOnlyPreview(conversation, selected, permission, allowBook,
                                     onDraft = { text ->
-                                        if (permitted() && open) {
-                                            open = false
-                                            TavernHelperPlugin.commitIfCurrent(context, permission) { onDraft(text) }
-                                        }
+                                        if (!open) TavernPageSubmitOutcome.REJECTED
+                                        else TavernHelperPlugin.commitIfCurrent(context, permission) {
+                                            onDraft(text).also { if (it.accepted) open = false }
+                                        } ?: TavernPageSubmitOutcome.REJECTED
                                     })
                             }
                             current != null -> {
@@ -157,7 +157,7 @@ internal fun TavernPageMenu(conversation: Conversation, onDraft: (String) -> Uni
 @Composable
 private fun TavernBrowserReadOnlyPreview(
     conversation: Conversation, page: TavernPage, permission: TavernHelperPlugin.Snapshot,
-    allowBook: Boolean, onDraft: (String)->Unit,
+    allowBook: Boolean, onDraft: (String)->TavernPageSubmitOutcome,
 ) {
     val context=LocalContext.current
     val rp=conversation.config?.rp?:return
@@ -199,9 +199,9 @@ private fun TavernBrowserReadOnlyPreview(
             onProposal={proposal->
                 val draft=proposal.draft
                 if(draft!=null&&proposal.mutation==null&&proposal.send==null&&approved&&permission.permits(TavernHelperPlugin.snapshot(context))){
-                    onDraft(draft);true
-                }else false
-            })
+                    onDraft(draft)
+                }else TavernPageSubmitOutcome.REJECTED
+            },bindingKey=Triple(conversation.id,conversation.createAt,conversation.currentMessages))
         else if(problem==null)CircularProgressIndicator()
         TextButton(onClick={approved=false}){Text("撤销本次运行")}
     }

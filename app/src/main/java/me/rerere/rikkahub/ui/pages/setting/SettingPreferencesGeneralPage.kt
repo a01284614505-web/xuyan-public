@@ -2,6 +2,9 @@ package me.rerere.rikkahub.ui.pages.setting
 
 import android.os.Build
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.TextButton
 import me.rerere.ui.components.OutlinedNumberInput
 import androidx.compose.foundation.layout.Arrangement
@@ -165,6 +168,38 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                         onCheckedChange = { updateDisplaySetting(displaySetting.copy(sendOnEnter = it)) },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_send_on_enter_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_send_on_enter_title)) },
+                    )
+                }
+            }
+
+            item {
+                var deliveryAssistantId by remember(settings.assistantId) { mutableStateOf(settings.assistantId) }
+                var chooseDeliveryAssistant by remember { mutableStateOf(false) }
+                val deliveryAssistant = settings.assistants.firstOrNull { it.id == deliveryAssistantId }
+                    ?: settings.assistants.firstOrNull { it.id == settings.assistantId }
+                if (deliveryAssistant != null) CardGroup(title = { Text("消息发送方式") }) {
+                    formItem {
+                        Box {
+                            TextButton(onClick = { chooseDeliveryAssistant = true }) {
+                                Text("助手：" + deliveryAssistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) })
+                            }
+                            DropdownMenu(expanded = chooseDeliveryAssistant, onDismissRequest = { chooseDeliveryAssistant = false }) {
+                                settings.assistants.forEach { option ->
+                                    DropdownMenuItem(text = { Text(option.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }) },
+                                        onClick = { deliveryAssistantId = option.id; chooseDeliveryAssistant = false })
+                                }
+                            }
+                        }
+                    }
+                    switchItem(
+                        checked = deliveryAssistant.messageDelivery.realtime,
+                        onCheckedChange = { enabled -> vm.updateSettings { latest ->
+                            latest.copy(assistants = latest.assistants.map { assistant ->
+                                if (assistant.id == deliveryAssistant.id) assistant.copy(messageDelivery = assistant.messageDelivery.copy(realtime = enabled)) else assistant
+                            })
+                        } },
+                        headlineContent = { Text(stringResource(if (deliveryAssistant.messageDelivery.realtime) R.string.chat_delivery_realtime else R.string.chat_delivery_queue)) },
+                        supportingContent = { Text("仅作用于所选助手；关闭时排队。RP 未授权或模型不支持实时插话时仍按排队处理。") },
                     )
                 }
             }

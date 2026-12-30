@@ -52,13 +52,39 @@ class RpStaticBeautyTest {
         }.toString())
     }
 
-    @Test fun safeImportPreservesOptOutOrderAndRequestIsolation() {
-        val source = embedded().source
+    @Test fun safeImportPreservesOptOutOrderAndRequestIsolation() = runBlocking {
+        val preset = embedded()
+        val source = preset.source
         val staged = RpExtensions().withPresetCards(source)
-        assertEquals(3, staged.rules.size)
-        assertEquals(listOf(true,true,false), staged.rules.map { it.enabled })
+        val staticRules = staged.rules.filterNot { it.browserOnly }
+        assertEquals(3, staticRules.size)
+        assertEquals(listOf(true,true,false), staticRules.map { it.enabled })
+        val browser = staged.rules.single { it.browserOnly }
+        assertEquals("danger", browser.expression)
+        assertEquals("<script>alert(1)</script>", browser.replacement)
+        assertTrue(browser.enabled && browser.display && browser.autoVisualSource == "preset")
+        assertEquals(staticRules + browser, staged.rules)
+        assertEquals(listOf("<note>", "<status>", "unused"), staticRules.map { it.expression.substringBefore("(") })
         assertTrue(staged.rules.all { it.staticHtml && !it.request })
         assertTrue(staged.rulesEnabled && !staged.interactiveHtml && !staged.choicesEnabled)
+        assertNull(staged.tavernPagePresetConversation)
+        val cfg = RpConfig(enabled=true, preset=preset, extensions=staged)
+        assertFalse(TavernPageReader.hasUnreviewedBrowserTemplates(cfg))
+        assertTrue(TavernPageReader.hasUnreviewedBrowserTemplates(cfg.copy(extensions=staged.copy(rules=staticRules))))
+        val active = cfg.copy(extensions=staged.copy(interactiveHtml=true))
+        val raw = "dialogue danger"
+        val message = UIMessage.assistant(raw)
+        assertEquals(raw, RpExtensionEngine.viewCompatible(cfg, raw).text)
+        assertEquals("dialogue 〔本楼层互动页面〕", RpExtensionEngine.viewCompatible(active, raw).text)
+        for (config in listOf(cfg, active)) {
+            assertEquals(raw, RpExtensionEngine.request(config, listOf(message), linkedSetOf()).single().toText())
+        }
+        val row = active.tavernHistory(listOf(message)).messages.single()
+        val page = TavernPageReader.discover(active, row).pages.single()
+        assertTrue(page.html.contains(browser.replacement))
+        assertNotNull(page.reviewedSource)
+        val disabled = active.extensions.copy(rules=staticRules + browser.copy(enabled=false)).withPresetCards(source)
+        assertTrue(TavernPageReader.discover(active.copy(extensions=disabled), row).pages.isEmpty())
         val off = staged.copy(rulesEnabled=false, visualRulesEnabled=false,
             rules=staged.rules.map { it.copy(enabled=false) })
         assertEquals(off, off.withPresetCards(source))
@@ -66,7 +92,7 @@ class RpStaticBeautyTest {
         val merged = old.withPresetCards(source)
         assertEquals(old.rules.first(),merged.rules.first())
         assertFalse(merged.rulesEnabled)
-        assertEquals(4,merged.rules.size)
+        assertEquals(old.rules + staged.rules, merged.rules)
     }
 
     @Test fun completedChatMatchesPreviewAcrossChunksAndKeepsModelInput() = runBlocking {
@@ -340,5 +366,27 @@ class RpStaticBeautyTest {
         assertEquals(c,restored)
         assertTrue(Json.decodeFromString<RpConfig>("{}").extensions.visualRulesEnabled)
         assertFalse(restored.extensions.rules[1].enabled)
+    }
+
+    @Test fun mobileStaticCardRetainsSafePaletteAndEmbeddedRasterWithoutNetwork(){
+        val png="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfZkAAAAASUVORK5CYII="
+        assertTrue(RpStaticBeauty.isAllowedInlineRaster(png))
+        val safe=RpStaticBeauty.sanitize("<style>:root{--accent:#ab45cd}.badge{color:var(--accent);display:grid;grid-template-areas:'icon title';aspect-ratio:1/1}</style>"+
+            "<div class='badge'><img src='$png' alt='portrait'><img src='https://bad.invalid/x' alt='remote'><img src='data:image/svg+xml;base64,PHN2Zz4=' alt='svg'></div>")
+        assertTrue(safe.contains("--accent:#ab45cd"))
+        assertTrue(safe.contains("color:var(--accent)"))
+        assertTrue(safe.contains("aspect-ratio:1/1"))
+        assertTrue(safe.contains(png))
+        assertTrue(safe.contains("remote · 图片未加载"))
+        assertFalse(safe.contains("bad.invalid"))
+        assertFalse(safe.contains("image/svg"))
+        assertEquals(RpReadableMarkup.ImageSource.InlineRaster(png),RpReadableMarkup.imageSource(png))
+        val broken=java.util.Base64.getDecoder().decode(png.substringAfter(","))
+        broken[16]=0x7f.toByte()
+        assertFalse(RpStaticBeauty.isAllowedInlineRaster("data:image/png;base64,"+java.util.Base64.getEncoder().encodeToString(broken)))
+        val doc=RpStaticBeauty.document(safe,"#ffffff","#111111",true)
+        assertTrue(doc.contains("img-src data:"))
+        assertFalse(doc.contains("img-src *"))
+        assertFalse(doc.contains("https://bad.invalid"))
     }
 }

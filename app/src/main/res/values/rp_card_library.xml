@@ -11,7 +11,7 @@
     <string name="rp_lib_hide">Dismiss import report</string>
     <string name="rp_lib_added">Added</string>
     <string name="rp_lib_duplicate">Already in library</string>
-    <string name="rp_lib_invalid">Unreadable, unsupported or too large (JSON 2 MiB, PNG 8 MiB)</string>
+    <string name="rp_lib_invalid">Unreadable, unsupported or too large (JSON %1$d MiB, PNG %2$d MiB)</string>
     <string name="rp_lib_full">Library full (128 cards or 64 MiB)</string>
     <string name="rp_lib_search">Name, description or tag</string>
     <string name="rp_lib_favorites">Favorite cards only</string>

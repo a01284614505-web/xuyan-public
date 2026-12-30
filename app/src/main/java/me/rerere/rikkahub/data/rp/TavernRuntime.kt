@@ -60,6 +60,8 @@ internal data class TavernRuntimeResult(
     val mvuDiagnostics: List<String> = emptyList(),
     val mvuAborted: Boolean = false,
     val nativeMessageContent: String? = null,
+    // Proposed current conversation preset; published with the same durable event as variables.
+    val preset: RpPreset? = null,
 )
 
 /** A real, successfully replayed model update; previous state is an immutable reference snapshot. */
@@ -112,6 +114,7 @@ internal object TavernRuntime {
         evaluator: suspend (String, Long) -> String = ::evaluateTavernScript,
         mvuPhase: TavernMvuPhase? = null,
         nativeWritableId: String? = null,
+        conversationId: String? = null,
     ): TavernRuntimeResult {
         val old = config.extensions.tavernRuntimeState
         if (!pluginAvailable() || !config.enabled) return TavernRuntimeResult(old, buttons = emptyMap())
@@ -123,9 +126,18 @@ internal object TavernRuntime {
             it.id == nativeWritableId && it.role == "assistant" && mvuData.containsKey(it.id)
         } == true && (event == MESSAGE_RECEIVED || event == CHARACTER_RENDERED || event == MVU_PAGE_VALIDATE || isButton || event == INIT && mvuPhase?.plan?.initialized == true))
         require(mvuPhase == null || (event == MESSAGE_RECEIVED || event == INIT && mvuPhase.plan?.initialized == true) && mvuPhase.floorId == nativeWritableId && mvuPhase.swipeIndex >= 0)
-        val scripts = config.enabledTavernScripts().filter { targetScriptId == null || it.id == targetScriptId }
+        val registry = config.extensions.tavernScripts
+        try {
+            RpTavernImporter.validateRegistry(registry)
+        } catch (invalid: IllegalArgumentException) {
+            // Never run part of a corrupt/restored over-budget registry or mutate its state.
+            return TavernRuntimeResult(old, errors = mapOf("registry" to
+                (invalid.message ?: "脚本注册表无效").take(300)), buttons = emptyMap())
+        }
+        val enabledScripts = registry.filter { it.enabled && it.blockedReasons.isEmpty() }
+        val scripts = enabledScripts.filter { targetScriptId == null || it.id == targetScriptId }
         if (scripts.isEmpty()) return TavernRuntimeResult(old, buttons = old.buttons.filterKeys { id ->
-            config.enabledTavernScripts().any { it.id == id && it.buttonsEnabled }
+            enabledScripts.any { it.id == id && it.buttonsEnabled }
         })
         // The caller supplies selected visible messages only. Enforce role/ID boundaries again.
         require(messages.all { it.role in setOf("assistant", "user") && it.id.length in 1..128 && it.id.none(Char::isISOControl) })
@@ -140,6 +152,8 @@ internal object TavernRuntime {
         }
         window.reverse()
         var state = old
+        val originalPreset = config.preset ?: basicRpPreset()
+        var workingPreset = originalPreset
         var replyDraft: String? = null
         val advanced = mvuPhase?.plan
         val baselineNative = advanced?.before?.get("stat_data") as? JsonObject
@@ -170,7 +184,7 @@ internal object TavernRuntime {
                 continue
             }
             try {
-                require(script.content.encodeToByteArray().size in 1..64 * 1024) { "脚本为空或过大" }
+                RpTavernImporter.validateSource(script.content, script.name)
                 val source = TavernSchemaSource.localize(script.content)
                 require(!Regex("""(?m)^\s*(?:import|export)\s+|\bimport\s*\(""").containsMatchIn(source)) {
                     "Only audited local schema imports are supported; remote modules are not fetched"
@@ -210,7 +224,13 @@ internal object TavernRuntime {
                     nativeBytes -= size
                     nativeData[msg.id] = data
                 }
+                val presetGranted = conversationId != null && script.presetEditConversation == conversationId
+                val presetWritable = presetGranted && stage == event && event != MVU_PAGE_VALIDATE
+                val presetView = if (presetGranted) runCatching { TavernPresetBridge.snapshot(workingPreset) } else null
                 val payload = buildJsonObject {
+                    presetView?.getOrNull()?.let { put("preset", it) }
+                    presetView?.exceptionOrNull()?.message?.let { put("presetError", it.take(160)) }
+                    put("presetWritable", presetWritable)
                     put("scriptId", script.id)
                     put("scriptSourceId", script.sourceId ?: script.id)
                     put("scriptName", script.name.take(256))
@@ -269,6 +289,10 @@ internal object TavernRuntime {
                     }
                     scope
                 }
+                val nextPreset = result["presetPatch"]?.let { value ->
+                    require(presetWritable && presetView?.isSuccess == true) { "当前脚本/事件没有预设修改权限" }
+                    TavernPresetBridge.apply(workingPreset, value as? JsonObject ?: error("预设修改格式无效"))
+                }
                 val proposedNative = result["nativeMvuState"]?.let { value ->
                     require(nativeWritesAllowed && nativeWritableId != null && nativeWritableId in nativeData) { "Native MVU is not writable for this event" }
                     (value as? JsonObject ?: error("Invalid MVU state")).also { if (advanced == null) RpMvu.validateInteractiveState(config, it) else RpMvu.validateNativeCandidate(it) }
@@ -315,6 +339,7 @@ internal object TavernRuntime {
                 require(candidate.variables.size <= 512)
                 require(Json.encodeToString(candidate).encodeToByteArray().size <= MAX_STATE_BYTES) { "脚本变量总量超过上限" }
                 state = candidate
+                if (nextPreset != null) workingPreset = nextPreset
                 if (proposedNative != null) nativeState = proposedNative
                 if (proposedCommands != null) commandArray = proposedCommands
                 if (rewrite != null) messageRewrite = rewrite
@@ -412,21 +437,22 @@ internal object TavernRuntime {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 // Abort is durable: do not let later deterministic replay resurrect rejected commands.
-                state = old; nativeState = baseline; messageRewrite = null; nativeWritesAllowed = false; aborted = true
+                state = old; workingPreset = originalPreset; nativeState = baseline; messageRewrite = null; nativeWritesAllowed = false; aborted = true
                 diagnostics += "MVU transaction rolled back: ${e.message.orEmpty().take(180)}"
             }
             // Receive really occurred even if variable updates rolled back. It may not write a
             // rejected MVU transaction; normal helper variables still have their own event boundary.
             val beforeReceive = nativeState
             runStage(event, scripts)
-            if (!aborted && nativeState != beforeReceive && !schemaCheck()) { state = old; nativeState = baseline; messageRewrite = null; aborted = true; diagnostics += "Receive hook violated MVU schema" }
+            if (!aborted && nativeState != beforeReceive && !schemaCheck()) { state = old; workingPreset = originalPreset; nativeState = baseline; messageRewrite = null; aborted = true; diagnostics += "Receive hook violated MVU schema" }
         } else {
             for (stage in if (mvuPhase == null) listOf(event) else listOf(MVU_UPDATE_ENDED, MVU_BEFORE_MESSAGE_UPDATE, event)) runStage(stage,scripts)
-            if (nativeState != null && !schemaCheck()) { state = old; nativeState = null; messageRewrite = null; aborted = true; diagnostics += "MVU schema rejected direct floor edit" }
+            if (nativeState != null && !schemaCheck()) { state = old; workingPreset = originalPreset; nativeState = null; messageRewrite = null; aborted = true; diagnostics += "MVU schema rejected direct floor edit" }
         }
         if (!pluginAvailable()) return TavernRuntimeResult(old, buttons = emptyMap())
-        val enabledIds = config.enabledTavernScripts().filter { it.buttonsEnabled }.map { it.id }.toSet()
-        return TavernRuntimeResult(state, errors, state.buttons.filterKeys { it in enabledIds }, replyDraft, nativeState, diagnostics.take(64), aborted, messageRewrite)
+        val enabledIds = enabledScripts.filter { it.buttonsEnabled }.map { it.id }.toSet()
+        return TavernRuntimeResult(state, errors, state.buttons.filterKeys { it in enabledIds }, replyDraft, nativeState, diagnostics.take(64), aborted, messageRewrite,
+            workingPreset.takeIf { it != originalPreset })
     }
 
     internal fun validateScope(scope: JsonObject) {
@@ -472,6 +498,73 @@ private val TAVERN_JS = """
   const once = new Set(input.once), callbacks = [], allowedEvents = new Set(input.allowedEvents);
   const buttonPrefix = 'xuyan_button:';
   let buttons = clone(input.buttons), writing = input.initializing, nativeWriting=false;
+  // Same local in_use projection as the browser; mutation is a compact typed delta.
+  const presetName='in_use';
+  let presetDraft=input.preset?clone(input.preset):undefined;
+  const equalJson=(a,b)=>{
+    if(a===b)return true;
+    if(a===null||b===null||typeof a!==typeof b||typeof a!=='object')return false;
+    if(Array.isArray(a)!==Array.isArray(b))return false;
+    if(Array.isArray(a))return a.length===b.length&&a.every((v,i)=>equalJson(v,b[i]));
+    const ka=Object.keys(a),kb=Object.keys(b);
+    return ka.length===kb.length&&ka.every(k=>own(b,k)&&equalJson(a[k],b[k]));
+  };
+  const scopedPreset=name=>{
+    if(name!==presetName||!presetDraft)fail(input.presetError||'仅支持已授权的当前预设 in_use');
+    return presetDraft;
+  };
+  const getPreset=name=>clone(scopedPreset(name));
+  const getPresetNames=()=>presetDraft?[presetName]:[];
+  const getLoadedPresetName=()=>presetDraft?presetName:fail('当前预设未授权');
+  const stripEnabled=row=>{const c=clone(row);delete c.enabled;return c;};
+  const presetDelta=(base,next)=>{
+    if(!base||!next||typeof next!=='object'||Array.isArray(next)||
+      Object.keys(next).some(k=>!['prompts','prompts_unused','settings','extensions'].includes(k))||
+      !Array.isArray(next.prompts)||!Array.isArray(next.prompts_unused)||
+      !equalJson(base.settings,next.settings)||!equalJson(base.extensions,next.extensions))
+      fail('仅支持修改当前提示词及其顺序，设置/扩展不得修改');
+    const rows=doc=>{const map=new Map();
+      for(const row of [...doc.prompts,...doc.prompts_unused]){
+        if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.id!=='string'||!row.id||
+           row.id.length>256||map.has(row.id)||typeof row.enabled!=='boolean')fail('重复或无效的提示词 ID/开关');
+        map.set(row.id,stripEnabled(row));
+      }
+      return map;
+    };
+    const before=rows(base),after=rows(next);
+    const order=doc=>doc.prompts.map(row=>({id:row.id,enabled:row.enabled}));
+    const oldOrder=order(base),newOrder=order(next),patch={};
+    const entries=Array.from(after).filter(([id,row])=>!before.has(id)||!equalJson(before.get(id),row)).map(([,row])=>row);
+    const remove=Array.from(before.keys()).filter(id=>!after.has(id));
+    if(!equalJson(oldOrder,newOrder))patch.order=newOrder;
+    if(entries.length)patch.entries=entries;
+    if(remove.length)patch.remove=remove;
+    return patch;
+  };
+  const draftPreset=(name,next)=>{
+    const current=scopedPreset(name),candidate=clone(next);
+    presetDelta(current,candidate); // validate even during registration-only invocation
+    if(writing){if(!input.presetWritable)fail('当前 MVU 校验阶段不可修改预设');presetDraft=candidate;}
+  };
+  const replacePreset=(name,preset,options)=>{draftPreset(name,preset);return Promise.resolve();};
+  const pendingPresetTasks=[];
+  const updatePresetWith=(name,fn,options)=>{
+    if(typeof fn!=='function')fail('预设更新回调');
+    const basis=getPreset(name);
+    const task=(async()=>{const next=await fn(clone(basis));
+      if(!equalJson(basis,getPreset(name)))fail('预设已被另一回调修改；请串行更新');
+      draftPreset(name,next);return getPreset(name);})();
+    pendingPresetTasks.push(task);return task;
+  };
+  const setPreset=(name,patch,options)=>{
+    if(!patch||typeof patch!=='object'||Array.isArray(patch))fail('预设更新格式');
+    draftPreset(name,{...getPreset(name),...clone(patch)});return Promise.resolve(getPreset(name));
+  };
+  const updatePreset=(name,updater,options)=>typeof updater==='function'?updatePresetWith(name,updater,options):setPreset(name,updater,options);
+  const isPresetSystemPrompt=p=>!!p&&['main','nsfw','jailbreak','enhanceDefinitions'].includes(p.id);
+  const isPresetPlaceholderPrompt=p=>!!p&&['worldInfoBefore','worldInfoAfter','personaDescription','charDescription','charPersonality','scenario','dialogueExamples','chatHistory'].includes(p.id);
+  const isPresetNormalPrompt=p=>!!p&&!isPresetSystemPrompt(p)&&!isPresetPlaceholderPrompt(p);
+
   const nativeDraft=input.nativeWritableId?clone(input.mvu[input.nativeWritableId]):undefined;
   const commands=input.mvuCommands?clone(input.mvuCommands):[];
   let rewrittenMessage;
@@ -769,6 +862,8 @@ private val TAVERN_JS = """
     parseMessage:unsupported('Native parsing runs in the host'),parseMessages:unsupported('Native parsing runs in the host')});
   const helper=Object.freeze({
     getVariables,replaceVariables,updateVariablesWith,insertOrAssignVariables,insertVariables,deleteVariable,
+    getPreset,getPresetNames,getLoadedPresetName,replacePreset,updatePresetWith,setPreset,updatePreset,
+    isPresetNormalPrompt,isPresetSystemPrompt,isPresetPlaceholderPrompt,
     getAllVariables,getScriptWorldbookName:()=>null,getIframeName:()=> 'TH-script--'+input.scriptName+'--'+getScriptId(),
     getChatMessages,getLastMessageId:last,getCurrentMessageId,getScriptId,
     getButtonEvent,getScriptButtons,replaceScriptButtons,appendInexistentScriptButtons,
@@ -824,7 +919,10 @@ private val TAVERN_JS = """
   } else if(input.event!=='app_ready')await fire(input.event,input.args);
   if(input.event==='message_edited')await fire('message_updated',input.args);
   const nativeMvuState=nativeDraft&&stringify(nativeDraft.stat_data)!==stringify(input.mvu[input.nativeWritableId].stat_data)?nativeDraft.stat_data:undefined;
+  await Promise.all(pendingPresetTasks);
+  const presetPatch=input.preset&&presetDraft?presetDelta(input.preset,presetDraft):undefined;
   return {variables,once:Array.from(once),buttons,replyIndex,nativeMvuState,rewrittenMessage,
+    presetPatch:presetPatch&&Object.keys(presetPatch).length?presetPatch:undefined,
     commands:input.event===mvuEvents.COMMAND_PARSED?commands:undefined,
     schemas:schemaMeta,mvuSchemaRegistered:mvuSchemas.length>0,registeredEvents:callbacks.filter(x=>!x.stopped).map(x=>x.event)};
 })

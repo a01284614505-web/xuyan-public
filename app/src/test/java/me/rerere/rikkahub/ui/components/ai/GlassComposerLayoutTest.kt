@@ -11,6 +11,17 @@ class GlassComposerLayoutTest {
         quick: Boolean = false, fontScale: Float = 1f,
     ) = glassComposerLayout(width, editing, draft, loading, available, recording, voice, quick, fontScale)
 
+    @Test fun shortStripFitsMeasuredTextAndExpandsBeforeWrapping() {
+        // 341dp device minus outer/card spacing gives approximately 317dp.
+        assertTrue(composerInlineFits(317f, 0f, 3, false))
+        assertTrue(composerInlineFits(317f, 132f, 3, false))
+        assertFalse(composerInlineFits(317f, 134f, 3, false))
+        assertTrue(composerInlineFits(387f, 134f, 3, false))
+        assertFalse(composerInlineFits(387f, Float.POSITIVE_INFINITY, 2, false))
+        assertFalse(composerInlineFits(317f, 0f, 2, true))
+        assertFalse(composerInlineFits(240f, 0f, 3, false))
+    }
+
     @Test fun emptyComposerShowsMicInsteadOfDisabledSend() {
         assertEquals(GlassComposerLayout(true, true, false), layout())
         assertEquals(GlassComposerLayout(true, false, true), layout(available = false))

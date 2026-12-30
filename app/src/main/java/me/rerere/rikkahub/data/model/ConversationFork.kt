@@ -23,6 +23,15 @@ internal fun forkConversationTitle(sourceTitle: String, existingTitles: Set<Stri
         .first { it !in existingTitles }
 }
 
+internal fun Conversation.compactStart(messageId: Uuid): Int {
+    val end = messageNodes.indexOfFirst { it.currentMessage.id == messageId }
+    return (end downTo 1).firstOrNull { index ->
+        val message = messageNodes[index].currentMessage
+        message.isContextCheckpoint && !message.contextCheckpointStale &&
+            message.parts.filterIsInstance<me.rerere.ai.ui.UIMessagePart.Text>().any { it.text.isNotBlank() }
+    } ?: -1
+}
+
 /**
  * 从开头复制到 [messageId] 所在的节点（含），得到一个新会话；没有这条消息时返回 null。
  *
@@ -32,10 +41,13 @@ internal fun forkConversationTitle(sourceTitle: String, existingTitles: Set<Stri
 internal fun Conversation.fork(
     messageId: Uuid,
     existingTitles: Set<String>,
+    compact: Boolean = false,
     copyFile: (url: String) -> String,
 ): Conversation? {
     val nodeIndex = messageNodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
     if (nodeIndex == -1) return null
+    val start = if (compact) compactStart(messageId) else 0
+    if (start < 0) return null
     val base = messageNodes[nodeIndex]
     val variant = base.messages.indexOfFirst { it.id == messageId }
     val story = isolatedStory
@@ -47,7 +59,8 @@ internal fun Conversation.fork(
         id = Uuid.random(),
         assistantId = assistantId,
         title = forkConversationTitle(title, existingTitles),
-        messageNodes = messageNodes.take(nodeIndex + 1).mapIndexed { index, node ->
+        messageNodes = messageNodes.subList(start, nodeIndex + 1).mapIndexed { offset, node ->
+            val index = start + offset
             val versions = when {
                 !story -> node.messages
                 index == nodeIndex -> listOf(node.messages[variant])

@@ -21,6 +21,12 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.StreamChunk
+import me.rerere.ai.ui.StreamChunkHandler
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.DeferredAttachmentContext
@@ -319,7 +325,8 @@ class ChatRequestFactory(
         // 没算完的那份同时被取消，在下一个挂起点停下，最迟在发出请求之前
         val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt, rebuildFromOriginals) }
         return try {
-            work.await()
+            kotlinx.coroutines.withTimeoutOrNull(300_000L) { work.await() }
+                ?: error("压缩超时，原对话已保留，请重试")
         } finally {
             work.cancel()
         }
@@ -337,6 +344,7 @@ class ChatRequestFactory(
             allowAttachmentRead = false,
         )
         // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
+        currentCoroutineContext().ensureActive()
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed (${it.cause.javaClass.simpleName}), retrying in ${it.delay}") },
@@ -344,19 +352,15 @@ class ChatRequestFactory(
             usageRecorder.wrap(
                 providerManager.getProviderByType(turn.providerSetting),
                 UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
-            ).generateText(
+            ).streamText(
                 providerSetting = turn.providerSetting,
                 messages = requestMessages + UIMessage.user(compressPrompt),
                 // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存
                 params = params.copy(maxTokens = null, budgetMeasurementSupplied = true,
                     budgetMeasuredContextTokens = null, budgetTurnId = null),
-            )
+            ).collectCompressionReply(turn.model)
         }
-        val finishReason = result.finishReason?.lowercase()
-        check(finishReason == null || finishReason in setOf("stop", "end_turn", "stop_sequence", "completed")) {
-            context.getString(R.string.chat_page_compress_invalid_summary)
-        }
-        return result.message.compressionSummaryOrNull()
+        return result.compressionSummaryOrNull()
             ?: error(context.getString(R.string.chat_page_compress_invalid_summary))
     }
 
@@ -635,6 +639,27 @@ internal fun List<UIMessage>.withContinuationHint(): List<UIMessage> {
     return toMutableList().also {
         it[index] = checkpoint.copy(parts = checkpoint.parts + UIMessagePart.Text(CONTINUATION_HINT))
     }
+}
+
+internal fun isCompleteSummary(reason: String?): Boolean =
+    reason?.lowercase() in setOf("stop", "end_turn", "stop_sequence", "completed")
+
+internal suspend fun Flow<StreamChunk>.collectCompressionReply(model: Model): UIMessage {
+    val handler = StreamChunkHandler(model)
+    var reply = UIMessage(role = MessageRole.ASSISTANT, parts = emptyList(), modelId = model.id)
+    var finished = false
+    collect { chunk ->
+        currentCoroutineContext().ensureActive()
+        if (finished) return@collect
+        if (chunk is StreamChunk.Finish) {
+            val reason = chunk.finishReason ?: throw java.io.IOException("压缩连接中断，请重试")
+            check(isCompleteSummary(reason)) { "摘要未完成，请重试" }
+            finished = true
+        }
+        reply = handler.handle(listOf(reply), chunk).single()
+    }
+    if (!finished) throw java.io.IOException("压缩连接中断，请重试")
+    return reply
 }
 
 /**
