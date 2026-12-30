@@ -142,6 +142,33 @@ Use JDK 21, the Gradle wrapper and Android SDK (compile platform Android 37.2; s
 
 See the [archived release workflow](docs/ci-workflows/xuyan-205-stability-release.yml) for verification and signing. Use a separate test device or application ID when building without the original release key. Keep credentials, chat data and local configuration out of the repository.
 
+## Feature comparison with RikkaHub
+
+Xuyan builds on RikkaHub 3.3.1 and also references 3.5.0. This table summarizes Xuyan's additions and improvements through **4.0 Beta 2 (208 worldbook hotfix)** alongside corresponding upstream features.
+
+| Feature | RikkaHub (3.3.1 / 3.5.0) | Xuyan additions and improvements |
+| --- | --- | --- |
+| Roleplay | Assistant personas and basic card import | **Per-chat RP:** separate characters, presets and stories, with RP memory isolation. |
+| Character library | Basic card import | **Character library:** batch import, search, favorites, tags, alternate greetings, preset-preserving character changes and separate saves. |
+| Tavern presets | Custom prompts and assistant settings | **SillyTavern preset compatibility:** ordering, roles, depth, supported macros and persistent variables, and request previews. |
+| Worldbooks | Assistant prompts and character data | **Worldbook engine:** embedded and standalone books, triggers, constant entries, recursion, depth, priority and budget. |
+| TavernHelper | General agents and tools | **Tavern script compatibility layer:** isolated scripts, preset access, selected Slash commands and interactive buttons. |
+| Interactive stories and MVU | Model tools and reply versions | **Story state:** selected MVU, JSONPatch and Zod interfaces, persistent variables, interactive HTML and branch state restoration. |
+| Long-form writing and styling | Markdown, reply versions and media generation | **Writing tools:** OOC discussion, selected content returned to the story, manuscript reading, portraits, regex and static HTML/CSS/SVG styling. |
+| Chat experience | Streaming replies, cancellation and message versions | **Live communication:** per-assistant multi-message replies, bidirectional interruptions, independent stop controls, drafts and versioned favorites. |
+| Quoting and branches | 3.5.0 adds quoting and summary-based branches | **Quoting and story branches:** structured replies, summary-only saves, RP variable checkpoints and selected versions. |
+| Context and tool archive | Search and context compression; 3.5.0 reads long attachments on demand | **Archive and budget:** persistent tool results, paged reads, deferred attachments, cross-chat approvals and separate RP budget settings. |
+| Long-term memory | File-based memory; 3.5.0 adds import/export | **Structured memory:** categories, evidence, hybrid retrieval, graphs, locking/forgetting, Dreaming, companion notes and per-assistant import/export. |
+| Proactive companionship | Ordinary assistants and agent tools | **Dedicated companion:** event-triggered contact, separate decision and expression models, quiet hours, rate limits, reminders and background activity history. |
+| Multi-agent collaboration | Agents, workspaces, MCP and Skills | **Subagents:** task delegation, independent context, member model routing, parallel work, dependencies, progress, approvals and aggregation. |
+| Workspace and creative mode | Local/SSH workspaces, proot, MCP and Skills; 3.5.0 adds cloud sandboxes | **Creative workflow:** Markdown notebooks, offline cache, authorized creative mode, workspace file access and read-only GitHub. |
+| Documents and migration | Basic document attachments and chat import | **Document and migration tools:** PDF/DOCX/MD/TXT extraction, DOCX conversion, optional visual OCR and native Operit chat import. |
+| Themes and reading | Material 3, Markdown and math; 3.5.0 updates BetterText | **Custom UI:** original, reading and glass layouts with independent palettes, wallpaper contrast, adaptive composer and additional Markdown styling. |
+| Models and updates | Multiple providers, custom configuration and upstream updates | **Independent releases:** official direct provider catalog, custom gateways, GitHub updates, stable/test channels and APK verification. |
+| Reliability | Core chat, database and provider interfaces | **Reliability improvements:** import preflight, session lifecycle, draft persistence, model switching, stale callback isolation, database migrations and narrow-screen regression coverage. |
+
+[Detailed source comparison and statistics](docs/development-comparison-4.0-beta.md) · [File-by-file diff](docs/development-diff-4.0-beta.tsv)
+
 ## Credits and license
 
 Xuyan is an independent fork/development of [RikkaHub (rikkahub/rikkahub)](https://github.com/rikkahub/rikkahub), under [GNU AGPL v3.0](LICENSE). Original upstream resources and work belong to their respective authors. See the repository's component notices and licenses. The Tavern and MVU documents reference the compatible interfaces; no third-party example plugin is bundled.
