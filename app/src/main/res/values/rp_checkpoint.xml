@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rp_stale_checkpoint_title">Story summary needs an update</string>
+    <string name="rp_stale_checkpoint_hint">Earlier story content changed. This summary is kept for reading but excluded from requests. Recompress the latest summary to update it.</string>
+</resources>

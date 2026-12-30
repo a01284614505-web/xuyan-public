@@ -22,7 +22,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -96,6 +98,52 @@ class BackupManagerTest {
         }
         manager.stageRestore(archive, includeDatabase = true, includeFiles = false)
         assertEquals("live", probe(liveDatabase))
+    }
+
+    @Test fun corruptStoredEntryDoesNotReplaceLiveAttachment() = runBlocking {
+        val name = "upload/example"
+        val live = File(context.filesDir, name).apply {
+            parentFile!!.mkdirs()
+            writeText("original")
+        }
+        val archive = File(directory, "corrupt.zip")
+        val bytes = "replacement".toByteArray()
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry(name).apply {
+                method = ZipEntry.STORED
+                size = bytes.size.toLong()
+                crc = CRC32().apply { update(bytes) }.value
+            })
+            zip.write(bytes)
+            zip.closeEntry()
+        }
+        RandomAccessFile(archive, "rw").use { file ->
+            // First local header, ASCII entry name, no extra field.
+            file.seek(30L + name.length)
+            file.write(42)
+        }
+        assertTrue(runCatching { manager.stageRestore(archive, includeDatabase = false, includeFiles = true) }.isFailure)
+        assertFalse(File(context.noBackupFilesDir, "backup-restore/pending").exists())
+        assertEquals("original", live.readText())
+    }
+
+    @Test fun rejectsEmptyOrForeignSettingsBeforePublishingAndAllowsRetry() = runBlocking {
+        val valid = manager.createBackup(includeDatabase = false, includeFiles = false)
+        val pending = File(context.noBackupFilesDir, "backup-restore/pending")
+        for (body in listOf("{}", """{"launchCount":4}""", """{"otherApp":true}""")) {
+            val archive = File(directory, "invalid.zip")
+            ZipOutputStream(archive.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("settings.json"))
+                zip.write(body.toByteArray())
+                zip.closeEntry()
+            }
+            val result = runCatching { manager.stageRestore(archive, includeDatabase = false, includeFiles = false) }
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+            assertFalse(pending.exists())
+            assertEquals("live", probe(liveDatabase))
+        }
+        manager.stageRestore(valid, includeDatabase = false, includeFiles = false)
+        assertTrue(pending.isDirectory)
     }
 
     @Test fun launchCountStaysInSettingsJsonThroughBackupAndStaging() = runBlocking {

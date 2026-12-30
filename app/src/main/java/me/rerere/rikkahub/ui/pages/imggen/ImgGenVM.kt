@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -85,6 +86,7 @@ class ImgGenVM(
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating
     private var cancelJob: Job? = null
+    private val generationTicket = java.util.concurrent.atomic.AtomicLong()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
@@ -136,6 +138,7 @@ class ImgGenVM(
     }
 
     fun startNewSession() {
+        generationTicket.incrementAndGet()
         cancelJob?.cancel()
         clearReferenceImages()
         _prompt.value = ""
@@ -146,6 +149,7 @@ class ImgGenVM(
 
     fun generateImage() {
         if(prompt.value.isBlank()) return
+        val ticket = generationTicket.incrementAndGet()
         cancelJob?.cancel()
         cancelJob = viewModelScope.launch {
             try {
@@ -159,6 +163,10 @@ class ImgGenVM(
 
                 val provider = model.findProvider(settings.providers)
                     ?: throw IllegalStateException("Provider not found")
+                require(model.type == me.rerere.ai.provider.ModelType.IMAGE && provider.enabled &&
+                    model.findProvider(settings.providers, checkOverwrite = false)?.enabled == true) {
+                    "Select an image model from an enabled provider"
+                }
 
                 val requestPrompt = _prompt.value
                 val params = ImageGenerationParams(
@@ -175,21 +183,23 @@ class ImgGenVM(
 
                 collectImageGeneration(
                     images = images,
+                    ticket = ticket,
                     prompt = requestPrompt,
                     modelName = model.displayName,
                 )
             } catch (e: Exception) {
                 if(e is CancellationException) return@launch
                 Log.e(TAG, "Failed to generate image", e)
-                _error.value = e.message ?: "Unknown error occurred"
+                if (generationTicket.get() == ticket) _error.value = e.message ?: "Unknown error occurred"
             } finally {
-                _isGenerating.value = false
+                if (generationTicket.get() == ticket) _isGenerating.value = false
             }
         }
     }
 
     fun editImage() {
         if (prompt.value.isBlank() || referenceImages.value.isEmpty()) return
+        val ticket = generationTicket.incrementAndGet()
         cancelJob?.cancel()
         cancelJob = viewModelScope.launch {
             try {
@@ -203,6 +213,10 @@ class ImgGenVM(
 
                 val provider = model.findProvider(settings.providers)
                     ?: throw IllegalStateException("Provider not found")
+                require(model.type == me.rerere.ai.provider.ModelType.IMAGE && provider.enabled &&
+                    model.findProvider(settings.providers, checkOverwrite = false)?.enabled == true) {
+                    "Select an image model from an enabled provider"
+                }
 
                 val requestPrompt = _prompt.value
                 val sourceImages = _referenceImages.value
@@ -221,6 +235,7 @@ class ImgGenVM(
 
                 collectImageGeneration(
                     images = images,
+                    ticket = ticket,
                     prompt = requestPrompt,
                     modelName = model.displayName,
                     type = GenMediaEntity.TYPE_IMAGE_EDIT,
@@ -229,19 +244,23 @@ class ImgGenVM(
             } catch (e: Exception) {
                 if (e is CancellationException) return@launch
                 Log.e(TAG, "Failed to edit image", e)
-                _error.value = e.message ?: "Unknown error occurred"
+                if (generationTicket.get() == ticket) _error.value = e.message ?: "Unknown error occurred"
             } finally {
-                _isGenerating.value = false
+                if (generationTicket.get() == ticket) _isGenerating.value = false
             }
         }
     }
 
     fun cancelGeneration() {
+        generationTicket.incrementAndGet()
         cancelJob?.cancel()
+        _currentGeneratedImages.value = _currentGeneratedImages.value.filterNot { File(it.filePath).name.startsWith("imggen_") }
+        _isGenerating.value = false
     }
 
     private suspend fun collectImageGeneration(
         images: Flow<ImageGenerationItem>,
+        ticket: Long,
         prompt: String,
         modelName: String,
         type: String = GenMediaEntity.TYPE_IMAGE_GENERATION,
@@ -251,7 +270,10 @@ class ImgGenVM(
         var previewFile: File? = null
         var finalIndex = 0
 
+        try {
         images.collect { item ->
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (generationTicket.get() != ticket) throw CancellationException("Stale image request")
             if (item.partial) {
                 previewFile?.delete()
                 val imageFile = saveImagePreview(
@@ -260,7 +282,7 @@ class ImgGenVM(
                     index = item.partialImageIndex ?: finalIndex,
                 )
                 previewFile = imageFile
-                _currentGeneratedImages.value = finalImages + GeneratedImage(
+                if (generationTicket.get() == ticket) _currentGeneratedImages.value = finalImages + GeneratedImage(
                     id = 0,
                     prompt = prompt,
                     filePath = imageFile.absolutePath,
@@ -270,14 +292,18 @@ class ImgGenVM(
             } else {
                 previewFile?.delete()
                 previewFile = null
-                val imageFile = saveImageToStorage(
-                    item = item,
-                    prompt = prompt,
-                    modelName = modelName,
-                    index = finalIndex,
-                    type = type,
-                    sourcePaths = sourcePaths,
-                )
+                // Once a paid final image reached storage, finish file+database registration
+                // together. A replaced job never changes the newer job's displayed results.
+                val imageFile = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    saveImageToStorage(
+                        item = item,
+                        prompt = prompt,
+                        modelName = modelName,
+                        index = finalIndex,
+                        type = type,
+                        sourcePaths = sourcePaths,
+                    )
+                }
                 finalImages.add(
                     GeneratedImage(
                         id = 0, // Will be updated after database insertion
@@ -288,7 +314,13 @@ class ImgGenVM(
                     )
                 )
                 finalIndex++
-                _currentGeneratedImages.value = finalImages.toList()
+                if (generationTicket.get() == ticket) _currentGeneratedImages.value = finalImages.toList()
+            }
+        }
+        } finally {
+            previewFile?.let {
+                it.delete()
+                if (generationTicket.get() == ticket) _currentGeneratedImages.value = finalImages.toList()
             }
         }
     }
@@ -301,7 +333,7 @@ class ImgGenVM(
         val timestamp = System.currentTimeMillis()
         val imageFile = File(
             getApplication<Application>().appTempFolder,
-            "imggen_${timestamp}_${modelName.toFileNamePart()}_$index.png"
+            "imggen_${timestamp}_${modelName.toFileNamePart()}_${java.util.UUID.randomUUID()}_$index.png"
         )
         return filesManager.createImageFileFromBase64(item.data, imageFile.absolutePath)
     }
@@ -317,10 +349,22 @@ class ImgGenVM(
         val imagesDir = filesManager.getImagesDir()
 
         val timestamp = System.currentTimeMillis()
-        val filename = "${timestamp}_${modelName.toFileNamePart()}_$index.png"
+        val extension = when (item.mimeType?.substringBefore(';')?.lowercase()) {
+            "image/jpeg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "png"
+        }
+        val filename = "${timestamp}_${modelName.toFileNamePart()}_${java.util.UUID.randomUUID()}_$index.$extension"
         val imageFile = File(imagesDir, filename)
 
         val createdFile = filesManager.createImageFileFromBase64(item.data, imageFile.absolutePath)
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(createdFile.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            createdFile.delete()
+            error("Invalid generated image data")
+        }
 
         // Save to database with relative path
         val relativePath = "images/${imageFile.name}"
@@ -332,7 +376,8 @@ class ImgGenVM(
             type = type,
             sourcePaths = sourcePaths,
         )
-        genMediaRepository.insertMedia(entity)
+        try { genMediaRepository.insertMedia(entity) }
+        catch (e: Exception) { createdFile.delete(); throw e }
 
         return createdFile
     }

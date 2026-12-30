@@ -113,17 +113,16 @@ fun HighlightCodeBlock(
         me.rerere.rikkahub.ui.pages.chat.RpStaticBeautyCard(code, modifier)
         return
     }
-    if (completeCodeBlock && normalizedLanguage in setOf("html", "htm", "svg") &&
-        me.rerere.rikkahub.ui.pages.chat.LocalDirectRpMarkup.current
-    ) {
-        me.rerere.rikkahub.ui.pages.chat.RpDirectMarkupCard(code, modifier)
-        return
-    }
+    val direct = me.rerere.rikkahub.ui.pages.chat.LocalDirectRpMarkup.current
     val interactive = me.rerere.rikkahub.ui.pages.chat.LocalInteractiveStory.current
     if (interactive != null && completeCodeBlock && normalizedLanguage in setOf("html", "htm", "") &&
         code.length <= 200000 && code.contains("<script", ignoreCase = true)
     ) {
-        me.rerere.rikkahub.ui.pages.chat.RpInteractive(code, interactive, modifier)
+        me.rerere.rikkahub.ui.pages.chat.RpOriginalHtmlCard(code, interactive, direct, modifier)
+        return
+    }
+    if (completeCodeBlock && normalizedLanguage in setOf("html", "htm", "svg") && direct) {
+        me.rerere.rikkahub.ui.pages.chat.RpDirectMarkupCard(code, modifier)
         return
     }
     val canInlinePreview = completeCodeBlock && normalizedLanguage in PREVIEWABLE_LANGUAGES

@@ -26,6 +26,7 @@ import me.rerere.rikkahub.data.sync.importer.DeepSeekImportResult
 import me.rerere.rikkahub.data.sync.importer.DeepSeekMigrator
 import me.rerere.rikkahub.data.sync.importer.OperitImporter
 import me.rerere.rikkahub.data.sync.importer.OperitImportResult
+import me.rerere.rikkahub.data.sync.importer.newProvidersFor
 import me.rerere.rikkahub.data.sync.webdav.WebDavBackupItem
 import me.rerere.rikkahub.data.sync.webdav.WebDavSync
 import me.rerere.rikkahub.utils.UiState
@@ -100,12 +101,16 @@ class BackupVM(
         webDavSync.deleteBackupFile(settings.value.webDavConfig, item)
     }
 
-    suspend fun exportToFile(): File {
+    suspend fun exportToFile(write: suspend (File) -> Unit) {
         val file = webDavSync.prepareBackupFile(
             settings.value.webDavConfig.copy(items = localBackupItems.value)
         )
-        recordBackupTime()
-        return file
+        try {
+            write(file)
+            recordBackupTime()
+        } finally {
+            file.delete()
+        }
     }
 
     suspend fun restoreFromLocalFile(file: File) {
@@ -116,7 +121,7 @@ class BackupVM(
     }
 
     suspend fun restoreFromChatBox(file: File): ChatboxRestoreResult = withContext(Dispatchers.IO) {
-        val currentSettings = settings.value
+        val currentSettings = settingsStore.awaitLoaded()
         var importedConversations = 0
         var skippedExistingConversations = 0
         val result = ChatboxImporter.importStreaming(
@@ -137,17 +142,18 @@ class BackupVM(
                 filesManager.getFile(entity).toUri().toString()
             },
             onConversation = { conversation ->
-                conversationRepository.insertConversation(conversation)
-                importedConversations++
+                if (conversationRepository.insertImportedConversationIfAbsent(conversation.bindConfig(currentSettings))) {
+                    importedConversations++
+                } else {
+                    skippedExistingConversations++
+                }
             }
         )
 
         val targetAssistantId = currentSettings.assistantId
         settingsStore.update { latestSettings ->
             latestSettings.copy(
-                providers = result.providers + latestSettings.providers.filterNot { existing ->
-                    result.providers.any { imported -> imported.id == existing.id }
-                },
+                providers = result.providers.newProvidersFor(latestSettings.providers) + latestSettings.providers,
                 assistants = latestSettings.assistants.map { assistant ->
                     if (result.hasConversationSystemPrompt && assistant.id == targetAssistantId) {
                         assistant.copy(allowConversationSystemPrompt = true)
@@ -195,19 +201,17 @@ class BackupVM(
     }
 
 
-    fun restoreFromCherryStudio(file: File) {
+    suspend fun restoreFromCherryStudio(file: File) {
         val importProviders = CherryStudioProviderImporter.importProviders(file)
 
         if (importProviders.isEmpty()) {
             throw IllegalArgumentException("No importable providers found in Cherry Studio backup")
         }
 
-        Log.i(TAG, "restoreFromCherryStudio: import ${importProviders.size} providers: $importProviders")
-
-        updateSettings {
-            it.copy(
-                providers = importProviders + it.providers,
-            )
+        settingsStore.update {
+            val additions = importProviders.newProvidersFor(it.providers)
+            require(additions.isNotEmpty()) { "All providers already exist" }
+            it.copy(providers = additions + it.providers)
         }
     }
 

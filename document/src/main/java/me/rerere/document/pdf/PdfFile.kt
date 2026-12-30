@@ -4,7 +4,7 @@ package me.rerere.document.pdf
  * PDF 文件结构：交叉引用表、对象解析、解密和页面树。
  * xref 损坏或缺失时扫描全文重建。
  */
-internal class PdfFile(private val data: ByteArray, password: String = "") {
+internal class PdfFile(private val data: ByteArray, password: String = "", private val strict: Boolean = false) {
     private sealed interface XrefEntry
     private data class InFile(val offset: Int, val gen: Int) : XrefEntry
     private data class InObjectStream(val streamNum: Int, val index: Int) : XrefEntry
@@ -24,7 +24,9 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
         if (data.size < 8) throw PdfException("File is too small to be a PDF")
         val loaded = runCatching { loadXrefChain() }.getOrDefault(false)
         // 找不到 Catalog 时不报错，pages() 会退回到扫描 /Type /Page 对象
-        if (!loaded || catalog() == null) repair()
+        if (strict) {
+            require(loaded && trailer["Encrypt"] == null && catalog() != null)
+        } else if (!loaded || catalog() == null) repair()
 
         val encrypt = trailer["Encrypt"]
         if (encrypt != null) {
@@ -100,6 +102,7 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
             val start = lexer.readNumber().int
             lexer.skipWhitespace()
             val count = lexer.readNumber().int
+            if (strict) require(count in 0..65536 && entries.size + count <= 131072)
             for (i in 0 until count) {
                 lexer.skipWhitespace()
                 val off = lexer.readNumber().value.toLong()
@@ -124,12 +127,14 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
         val decoded = decodeStream(stream) ?: return
         val size = (dict["Size"] as? PdfNumber)?.int ?: 0
         val index = (dict["Index"] as? PdfArray)?.items?.map { (it as? PdfNumber)?.int ?: 0 } ?: listOf(0, size)
+        if (strict) require(w.size == 3 && w.all { it in 0..8 } && w.sum() > 0)
         val rowSize = w.sum()
         var pos = 0
         var i = 0
         while (i + 1 < index.size) {
             val start = index[i]
             val count = index[i + 1]
+            if (strict) require(count in 0..65536 && xref.size + count <= 131072)
             for (k in 0 until count) {
                 if (pos + rowSize > decoded.size) return
                 val type = if (w[0] == 0) 1 else readInt(decoded, pos, w[0])
@@ -298,6 +303,7 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
         val n = (stream.dict["N"] as? PdfNumber)?.int ?: return emptyMap()
         val first = (stream.dict["First"] as? PdfNumber)?.int ?: return emptyMap()
         val lexer = PdfLexer(decoded)
+        if (strict) require(n in 0..minOf(65536, decoded.size / 3))
         val headers = ArrayList<Pair<Int, Int>>(n)
         repeat(n) {
             lexer.skipWhitespace()
@@ -376,6 +382,10 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
         val root = resolve(catalog()?.get("Pages")) as? PdfDict
         val result = ArrayList<PdfDict>()
         if (root != null) collectPages(root, result, HashSet(), null, 0)
+        if (strict) {
+            require(result.isNotEmpty() && (root?.get("Count") as? PdfNumber)?.int == result.size)
+            return result
+        }
         if (result.isEmpty() && !repaired) {
             // 页面树损坏：从全部对象中找 /Type /Page
             repair()
@@ -404,6 +414,7 @@ internal class PdfFile(private val data: ByteArray, password: String = "") {
         val kids = resolve(node["Kids"]) as? PdfArray
         val type = (node["Type"] as? PdfName)?.name
         if (kids == null || type == "Page") {
+            if (strict) require(type == "Page" && out.size < 256)
             if (type != "Pages") out.add(merged)
             return
         }

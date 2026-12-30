@@ -18,4 +18,19 @@ class DuplexStepTest {
         step.observed = setOf(old.id, new.id)
         assertFalse(step.hasIncomingInput(setOf(old.id, new.id), history))
     }
+
+    @Test fun modeFallbackKeepsEarliestUnreadAndAdjacentToolResults() {
+        val a = UIMessage.user("A")
+        val tool = UIMessage.assistant("").copy(parts = listOf(
+            me.rerere.ai.ui.UIMessagePart.Tool("call", "lookup", "{}", output = listOf(me.rerere.ai.ui.UIMessagePart.Text("RESULT")))
+        ))
+        val b = UIMessage.user("B")
+        val c = UIMessage.user("C")
+        val history = listOf(a, tool, b, c)
+        assertEquals(tool.id, protectedDuplexHistoryFrom(history, setOf(b.id, c.id), null))
+        assertEquals(tool.id, protectedDuplexHistoryFrom(history, setOf(c.id), tool.id))
+        assertEquals(b.id, protectedDuplexHistoryFrom(listOf(a, b, c), setOf(b.id, c.id), null))
+        assertNull(protectedDuplexHistoryFrom(history, setOf(Uuid.random()), Uuid.random()))
+    }
+
 }

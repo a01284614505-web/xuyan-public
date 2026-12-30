@@ -37,18 +37,21 @@ import me.rerere.hugeicons.stroke.Notification01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.service.QueuedMessage
+import me.rerere.rikkahub.service.QueuedMessageEdit
 import me.rerere.rikkahub.service.QueuedNotice
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 
 @Composable
 internal fun MessageQueuePanel(
+    conversationId: Uuid?,
     state: InboxState,
     onRemove: (Uuid) -> Unit,
-    onBeginEdit: (Uuid) -> QueuedMessage?,
-    onFinishEdit: (Uuid, List<UIMessagePart>?) -> Unit,
+    onBeginEdit: (Uuid) -> QueuedMessageEdit?,
+    onFinishEdit: (QueuedMessageEdit, List<UIMessagePart>?) -> Boolean,
     onResume: () -> Unit,
 ) {
-    var editing by remember { mutableStateOf<QueuedMessage?>(null) }
+    var editing by remember(conversationId) { mutableStateOf<QueuedMessageEdit?>(null) }
+    val currentConversation by rememberUpdatedState(conversationId)
     if (state.items.isNotEmpty()) {
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -133,7 +136,14 @@ internal fun MessageQueuePanel(
                             )
                             TextButton(
                                 enabled = !message.isEditing,
-                                onClick = { editing = onBeginEdit(message.id) },
+                                onClick = {
+                                    if (editing == null && conversationId != null && currentConversation == conversationId) {
+                                        val lease = onBeginEdit(message.id)
+                                        if (lease?.conversationId == conversationId && currentConversation == conversationId && editing == null) {
+                                            editing = lease
+                                        } else if (lease != null) onFinishEdit(lease, null)
+                                    }
+                                },
                             ) { Text(if (message.isEditing) stringResource(R.string.chat_page_queue_editing) else stringResource(R.string.edit)) }
                             TextButton(
                                 enabled = !message.isEditing,
@@ -146,24 +156,28 @@ internal fun MessageQueuePanel(
         }
     }
 
-    editing?.let { message ->
-        val input = remember(message.id) {
+    editing?.let { edit ->
+        val input = remember(edit.conversationId, edit.token) {
             ChatInputState().apply {
-                editingMessage = message.id
-                setContents(message.parts)
+                editingMessage = edit.messageId
+                setContents(edit.parts)
             }
         }
         val finishEdit by rememberUpdatedState(onFinishEdit)
-        // Leaving the page or dismissing the dialog must release the queue item.
-        DisposableEffect(message.id) {
-            onDispose { finishEdit(message.id, null) }
+        var saveFailed by remember(edit.token) { mutableStateOf(false) }
+        fun isCurrentEdit(): Boolean = currentConversation == edit.conversationId && editing?.token == edit.token
+        fun dismissEdit() { if (isCurrentEdit()) editing = null }
+        // Dispose the exact lease, not a newer dialog for the same message ID or another conversation.
+        DisposableEffect(edit.conversationId, edit.token) {
+            onDispose { finishEdit(edit, null) }
         }
         AlertDialog(
-            onDismissRequest = { editing = null },
+            onDismissRequest = { dismissEdit() },
             title = { Text(stringResource(R.string.chat_page_queue_edit_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (input.messageContent.isNotEmpty()) MediaFileInputRow(input)
+                    if (saveFailed) Text(stringResource(R.string.queue_edit_save_failed), color = MaterialTheme.colorScheme.error)
                     TextField(
                         state = input.textContent,
                         modifier = Modifier
@@ -180,13 +194,17 @@ internal fun MessageQueuePanel(
                 TextButton(
                     enabled = !input.isEmpty(),
                     onClick = {
-                        onFinishEdit(message.id, input.getContents())
-                        editing = null
+                        if (isCurrentEdit()) {
+                            val saved = finishEdit(edit, input.getContents())
+                            if (isCurrentEdit()) {
+                                if (saved) editing = null else saveFailed = true
+                            }
+                        }
                     },
                 ) { Text(stringResource(R.string.chat_page_save)) }
             },
             dismissButton = {
-                TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { dismissEdit() }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

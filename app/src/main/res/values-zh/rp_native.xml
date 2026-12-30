@@ -1,0 +1,9 @@
+<resources>
+    <string name="rp_native_send">点击选项，直接发送并续写</string>
+    <string name="rp_native_choices">剧情选项</string>
+    <string name="rp_native_status">剧情状态栏和 MVU 变量</string>
+    <string name="rp_native_help">点击原生选项会原样发送，也可以自由输入。旧模板沿用草稿或署名设置。</string>
+    <string name="rp_native_rules">MVU 字段约束</string>
+    <string name="rp_native_rule_help">必填路径支持 integer、number、boolean、string。数值可设 min、max，文字可设 maxLength。填 {} 清除。</string>
+    <string name="rp_native_invalid">请检查 JSON 路径、类型和范围。</string>
+</resources>

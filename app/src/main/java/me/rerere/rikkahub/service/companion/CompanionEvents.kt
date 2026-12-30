@@ -59,7 +59,8 @@ internal fun digestEvents(c: Conversation, old: Digest?, next: Digest, options: 
 internal fun mergePendingEvents(
     pending: List<CompanionEvent>, seen: List<SeenEvent>, added: List<CompanionEvent>, now: Long,
 ): List<CompanionEvent> {
-    val consumed = seen.filter { now - it.time in 0..EVENT_TTL }.mapTo(mutableSetOf()) { it.id }
+    // A clock rollback must not erase durable receipts when a digest is recovered.
+    val consumed = seen.filter { it.time >= now - EVENT_TTL }.mapTo(mutableSetOf()) { it.id }
     return (pending + added)
         .filter { now - it.observed in 0..EVENT_TTL && it.id !in consumed }
         .distinctBy { it.id }
@@ -69,7 +70,7 @@ internal fun mergePendingEvents(
 }
 
 internal fun seenAfter(seen: List<SeenEvent>, consumed: List<CompanionEvent>, now: Long): List<SeenEvent> =
-    (seen.filter { now - it.time in 0..EVENT_TTL } + consumed.map { SeenEvent(it.id, now) })
+    (seen.filter { it.time >= now - EVENT_TTL } + consumed.map { SeenEvent(it.id, now) })
         .distinctBy { it.id }.takeLast(EVENT_SEEN_MAX)
 
 internal class EventEvidenceUnavailableException : IllegalStateException("事件来源或共享权限已失效")

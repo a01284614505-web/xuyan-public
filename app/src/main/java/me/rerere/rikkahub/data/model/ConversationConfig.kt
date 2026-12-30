@@ -33,6 +33,8 @@ data class ConversationConfig(
     val storyFork: StoryFork? = null,
     val wasStory: Boolean = false,
     val rpOpeningConsumed: Boolean = false,
+    val writing: WritingIdentity? = null,
+    val chatWorld: me.rerere.rikkahub.data.rp.RpWorld? = null,
 )
 
 // 内置搜索是模型的开关，不在助手上，由调用方另行填入
@@ -76,6 +78,8 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
             config = updated.toConversationConfig().copy(
                 storyFork = config.storyFork,
                 wasStory = config.wasStory,
+                writing = config.writing,
+                chatWorld = config.chatWorld,
                 rp = config.rp,
                 rpOpeningConsumed = config.rpOpeningConsumed,
                 builtInSearch = if (updated.chatModelId == config.chatModelId) {
@@ -145,8 +149,8 @@ fun Conversation.bindConfig(settings: Settings, inheritRp: Boolean = false): Con
     val builtInSearch = model != null && BuiltInTools.Search in model.tools
     val config = config
     if (config != null) {
-        if (model == null || model.id == config.chatModelId) return this
-        return copy(config = config.copy(chatModelId = model.id, builtInSearch = builtInSearch))
+        if (model == null || model.id == config.chatModelId) return syncRpOpeningSelection()
+        return copy(config = config.copy(chatModelId = model.id, builtInSearch = builtInSearch)).syncRpOpeningSelection()
     }
     val assistant = settings.getAssistantOf(this)
     return copy(

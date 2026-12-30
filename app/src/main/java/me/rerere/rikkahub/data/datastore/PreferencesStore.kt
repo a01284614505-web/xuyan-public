@@ -93,8 +93,10 @@ private fun createSettingsDataStore(context: Context): DataStore<Preferences> {
 class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
     scope: CoroutineScope,
+    private val loadLegacyProviderUsage: suspend () -> Set<Uuid>? = { null },
 ) {
-    constructor(context: Context, scope: AppScope) : this(context.settingsStore, scope)
+    constructor(context: Context, scope: AppScope, loadLegacyProviderUsage: suspend () -> Set<Uuid>? = { null }) :
+        this(context.settingsStore, scope, loadLegacyProviderUsage)
 
     companion object {
         // 版本号
@@ -135,6 +137,7 @@ class SettingsStore internal constructor(
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
+        val RETAINED_LEGACY_PROVIDER_IDS = stringPreferencesKey("retained_legacy_provider_ids")
 
         // 助手
         val SELECT_ASSISTANT = stringPreferencesKey("select_assistant")
@@ -241,6 +244,28 @@ class SettingsStore internal constructor(
                 Runtime.getRuntime().halt(1)
                 throw e
             }
+            // Settings are already published. Only exact old stock candidates need a
+            // local usage lookup. Never block startup or demand the database on a clean install.
+            if (state.value.hasUnreviewedRetiredStock()) {
+                val usedIds = try {
+                    loadLegacyProviderUsage()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    Log.w(TAG, "Could not verify historical provider usage; preserving old entries")
+                    null
+                }
+                if (usedIds != null) {
+                    try {
+                        // Recheck current values after the query: user edits always take precedence.
+                        update { it.withRetiredProviderCatalog(usedIds) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Log.w(TAG, "Could not persist retired provider catalog migration")
+                    }
+                }
+            }
         }
     }
 
@@ -267,7 +292,14 @@ class SettingsStore internal constructor(
                 return
             }
             // 规整会重建提供商、助手等对象，而界面按引用判断它们有没有变：规整没改动任何东西时保留传入的实例
-            val normalized = updated.normalized()
+            val previous = state.value
+            val previouslyPresent = previous.providers.mapTo(HashSet()) { it.id }
+            val explicitAdditions = updated.providers.mapNotNull { provider ->
+                provider.id.takeIf { it in retiredProviderCatalogIds && it !in previouslyPresent }
+            }
+            val retained = updated.retainedLegacyProviderIds + previous.retainedLegacyProviderIds + explicitAdditions
+            val normalized = (if (retained == updated.retainedLegacyProviderIds) updated
+                else updated.copy(retainedLegacyProviderIds = retained)).normalized()
             state.value = if (normalized == updated) updated else normalized
         }
         persist()

@@ -7,6 +7,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.SecondaryScrollableTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -62,26 +65,32 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.rp.embeddedBook
-import me.rerere.rikkahub.data.rp.RpCardImporter
+import me.rerere.rikkahub.data.rp.currentImportWarnings
 import me.rerere.rikkahub.data.rp.RpCharacterCard
 import me.rerere.rikkahub.data.rp.basicRpPreset
 import me.rerere.rikkahub.data.rp.withCard
+import me.rerere.rikkahub.data.rp.withPresetCards
 import me.rerere.rikkahub.data.rp.openingMessages
 import me.rerere.rikkahub.data.rp.RpAssembler
+import me.rerere.rikkahub.data.rp.worldInputWindow
+import me.rerere.rikkahub.ui.pages.extensions.DocumentImport
 import me.rerere.rikkahub.data.rp.RpConfig
 import me.rerere.rikkahub.data.rp.RpEntry
-import me.rerere.rikkahub.data.rp.RpImporter
+import me.rerere.rikkahub.data.rp.RpImportPreflight
+import me.rerere.rikkahub.data.rp.RpImportConfirmation
+import me.rerere.rikkahub.data.rp.RpPreset
 import me.rerere.rikkahub.data.rp.RpOrderItem
 import me.rerere.rikkahub.data.rp.TavernRuntimeState
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.theme.readingBackdrop
 import me.rerere.rikkahub.ui.theme.readingPageContainer
-import java.io.ByteArrayOutputStream
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun RpEditor(
     config: RpConfig,
@@ -94,6 +103,13 @@ fun RpEditor(
     onPreview: suspend (RpConfig) -> RpAssembler.Result,
     assistantDefaults: Boolean = false,
     onNewStory: (suspend (RpConfig) -> Unit)? = null,
+    conversationId: String? = null,
+    supportsAskUser: Boolean = false,
+    modelContextLength: Int? = null,
+    assistantMaxTokens: Int? = null,
+    budgetMeasuredTokens: Long? = null,
+    globalRequestBudget: Int = 96000,
+    globalRequestBudgetStrict: Boolean = false,
 ) {
     val initial = config.copy(preset = config.preset ?: basicRpPreset(), profile = config.profile.copy(
         user = config.profile.user.ifBlank { defaultUser },
@@ -101,68 +117,79 @@ fun RpEditor(
     ))
     var pickWorld by remember { mutableStateOf(false) }
     var pickExtensions by remember { mutableStateOf(false) }
-    var reviewPreset by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(1) }
     var importing by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var confirmStory by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(initial) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showErrorDetails by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var showBudget by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
+    var showCardLibrary by remember { mutableStateOf(false) }
+    var showRoleCardPreview by remember { mutableStateOf(false) }
+    var showRoleDocument by remember { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
     var migrationText by remember { mutableStateOf("") }
-    var pendingCard by remember { mutableStateOf<RpCharacterCard?>(null) }
+    var pendingCard by remember { mutableStateOf<RpImportConfirmation<Pair<RpCharacterCard, RpImportPreflight.Report>, RpConfig>?>(null) }
+    var pendingPreset by remember { mutableStateOf<RpImportConfirmation<Pair<RpPreset, RpImportPreflight.Report>, RpConfig>?>(null) }
     var editing by remember { mutableStateOf<RpEntry?>(null) }
     var preview by remember { mutableStateOf<RpAssembler.Result?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+        if (uri != null && !busy) {
+            val before = draft
             busy = true
+            pendingPreset = null
+            pendingCard = null
             errorMessage = null
-            try {
-                val preset = withContext(Dispatchers.IO) {
-                    val text = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val output = ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val read = stream.read(buffer)
-                            if (read < 0) break
-                            require(output.size() + read <= RpImporter.MAX_BYTES) { "预设不能超过 2 MiB" }
-                            output.write(buffer, 0, read)
+            scope.launch {
+                try {
+                    val (preset, report) = withContext(Dispatchers.IO) {
+                        try {
+                            val caller = currentCoroutineContext()
+                            context.contentResolver.openInputStream(uri)?.use {
+                                RpImportPreflight.preset(it, checkCancelled = { caller.ensureActive() })
+                            } ?: error("无法打开预设文件，请确认文件已下载到本机。")
+                        } catch (e: SecurityException) {
+                            throw IllegalArgumentException("无法读取所选文件，请重新选择并允许访问。", e)
                         }
-                        output.toByteArray().decodeToString(throwOnInvalidSequence = true)
-                    } ?: error("无法读取文件")
-                    RpImporter.importPreset(text)
-                }
-                draft = draft.copy(enabled = draft.enabled && preset.selectedOrder != null, preset = preset,
-                    extensions = draft.extensions.copy(rules = emptyList(), rulesEnabled = false, visualRulesEnabled = true, ruleImportIssues = emptyList(), choicesEnabled = false, interactiveHtml = false, presetSampling = false, bindings = emptyMap()))
-                val ext = preset.source["extensions"] as? kotlinx.serialization.json.JsonObject
-                reviewPreset = (ext?.get("regex_scripts") ?: preset.source["regex_scripts"]) is kotlinx.serialization.json.JsonArray
-                page = if (reviewPreset) 4 else 1
-                errorMessage = null
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                errorMessage = e.message ?: "导入失败"
-            } finally { busy = false }
+                    }
+                    if (draft == before) pendingPreset = RpImportConfirmation(preset to report, before)
+                    else errorMessage = "草稿已改变，请重新选择预设"
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    errorMessage = "预设导入失败：${(e.message ?: "无法解析所选文件").take(1200)}"
+                    showErrorDetails = true
+                } finally { busy = false }
+            }
         }
     }
     val cardLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+        if (uri != null && !busy) {
+            val before = draft
             busy = true
+            pendingPreset = null
+            pendingCard = null
             errorMessage = null
-            try {
-                pendingCard = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        RpCardImporter.importCard(RpCardImporter.readBounded(it))
-                    } ?: error("无法读取角色卡")
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                errorMessage = e.message ?: "角色卡导入失败"
-            } finally { busy = false }
+            scope.launch {
+                try {
+                    val selected = withContext(Dispatchers.IO) {
+                        val caller = currentCoroutineContext()
+                        context.contentResolver.openInputStream(uri)?.use {
+                            RpImportPreflight.card(it, checkCancelled = { caller.ensureActive() })
+                        } ?: error("无法读取角色卡")
+                    }
+                    if (draft == before) pendingCard = RpImportConfirmation(selected, before)
+                    else errorMessage = "草稿已改变，请重新选择角色卡"
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    errorMessage = e.message ?: "角色卡导入失败"
+                } finally { busy = false }
+            }
         }
     }
     val preset = draft.preset
@@ -218,7 +245,7 @@ fun RpEditor(
                 .imePadding().padding(horizontal = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = ::leave) { Icon(HugeIcons.ArrowLeft01, "返回") }
-                    Text(if (assistantDefaults) "助手默认 RP" else "RP 设置", Modifier.weight(1f),
+                    Text(if (assistantDefaults) "助手默认 RP · 新会话" else "RP 设置 · 仅本会话", Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Box {
                         IconButton(enabled = !busy, onClick = { importing = true }) { Icon(HugeIcons.Download01, "导入") }
@@ -229,15 +256,10 @@ fun RpEditor(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
                             shadowElevation = 8.dp,
                         ) {
-                            DropdownMenuItem(text = { Text("预设 JSON") }, onClick = {
+                            DropdownMenuItem(text = { Text("预设文件（支持无后缀）") }, onClick = {
                                 importing = false
-                                launcher.launch(arrayOf("application/json", "text/*"))
+                                launcher.launch(arrayOf("*/*"))
                             })
-                            DropdownMenuItem(text = { Text("角色卡 PNG / JSON") },
-                                leadingIcon = { AutoAIIcon(name = "tavern") }, onClick = {
-                                    importing = false
-                                    cardLauncher.launch(arrayOf("application/json", "text/*", "image/png"))
-                                })
                             if (!assistantDefaults) DropdownMenuItem(text = { Text("世界书") }, onClick = {
                                 importing = false
                                 pickWorld = true
@@ -249,25 +271,22 @@ fun RpEditor(
                     }
                     TextButton(enabled = !busy && !generating && (!draft.enabled || order != null), onClick = ::requestSave) { Text("保存") }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("角色", "预设", "世界书", "扩展", "美化").forEachIndexed { index, label ->
-                        if (!assistantDefaults || index != 2) {
-                            Surface(
-                                onClick = { page = index }, modifier = Modifier.weight(1f),
-                                shape = MaterialTheme.shapes.medium,
-                                color = if (page == index) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                contentColor = if (page == index) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            ) {
-                                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                                    Text(label, style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-                        }
+                val tabs = listOf("角色", "预设", "世界书", "扩展", "美化")
+                    .mapIndexed { index, label -> index to label }.filter { !assistantDefaults || it.first != 2 }
+                SecondaryScrollableTabRow(
+                    selectedTabIndex = tabs.indexOfFirst { it.first == page }.coerceAtLeast(0),
+                    edgePadding = 0.dp,
+                    minTabWidth = 64.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    tabs.forEach { (index, label) ->
+                        Tab(selected = page == index, onClick = { page = index },
+                            text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
                 }
                 if (generating) Text("生成中无法保存 RP 设置，请先停止生成。", color = MaterialTheme.colorScheme.error)
                 errorMessage?.let { msg ->
-                    TextButton(onClick = { errorMessage = null }) { Text(msg, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton(onClick = { showErrorDetails = true }) { Text(msg, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 key(page) {
@@ -281,65 +300,60 @@ fun RpEditor(
                     contentPadding = WindowInsets.navigationBars.only(WindowInsetsSides.Bottom).asPaddingValues(),
                     verticalArrangement = Arrangement.spacedBy(if (page == 1) 3.dp else 8.dp),
                 ) {
+                    if (page == 0 || page == 1) item {
+                        CardGroup {
+                            item(
+                                headlineContent = { Text("启用 RP") },
+                                supportingContent = { Text("隔离普通身份、记忆、Dreaming、搜索及工具；保留本轮输入和有效历史/摘要。") },
+                                onClick = { if (order != null && !busy) draft = draft.copy(enabled = !draft.enabled) },
+                                trailingContent = { Switch(checked = draft.enabled, enabled = order != null && !busy, onCheckedChange = { draft = draft.copy(enabled = it) }) },
+                            )
+                            item(
+                                headlineContent = { Text("Responses 兼容模式 · 合并系统消息") },
+                                supportingContent = { Text("仅当网关不支持历史中的系统消息时开启。所有系统规则将前置到 instructions，失去深度和后置位置。") },
+                                onClick = { if (!busy) draft = draft.copy(responsesMergeSystems = !draft.responsesMergeSystems) },
+                                trailingContent = { Switch(checked = draft.responsesMergeSystems, enabled = !busy, onCheckedChange = { draft = draft.copy(responsesMergeSystems = it) }) },
+                            )
+                        }
+                    }
+                    if (page == 4 && !assistantDefaults && conversationId != null) item {
+                        if (draft.card != initial.card || draft.profile.character != initial.profile.character || !config.enabled) {
+                            Text("角色立绘：请先启用 RP 并保存角色设置，再回来配置当前角色。",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                        } else {
+                            // Bind to the persisted role, not a draft with an unsaved identity.
+                            PortraitSettings(conversationId, config)
+                        }
+                    }
                     if (page == 3 || page == 4) item {
                         if (!draft.enabled) {
                             TextButton(enabled = order != null, onClick = { draft = draft.copy(enabled = true) }) {
                                 Text(if (order == null) "请先在预设页选择顺序" else "RP 未开启 · 点此启用")
                             }
                         }
-                        RpExtensionPanel(draft, reviewPreset, { reviewPreset = false }, pickExtensions, { pickExtensions = false }, allowTavernScripts = !assistantDefaults, beautyOnly = page == 4) { draft = draft.copy(extensions = it) }
+                        RpExtensionPanel(draft, pickExtensions, { pickExtensions = false }, allowTavernScripts = !assistantDefaults, beautyOnly = page == 4,
+                            conversationId = conversationId.takeUnless { assistantDefaults }, supportsAskUser = supportsAskUser) { draft = draft.copy(extensions = it) }
                     }
                     if (page == 0) item {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(draft.card?.profile?.character ?: "角色资料", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            IconButton(enabled = !busy, onClick = {
-                                cardLauncher.launch(arrayOf("application/json", "text/*", "image/png"))
-                            }, modifier = Modifier.semantics { contentDescription = "导入酒馆角色卡" }) {
+                            val currentCard = draft.card
+                            Text(currentCard?.profile?.character ?: "角色资料",
+                                Modifier.weight(1f).clickable(enabled = currentCard != null, onClickLabel = "查看角色卡内容") { showRoleCardPreview = true },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (currentCard != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            IconButton(enabled = !busy, onClick = { showCardLibrary = true },
+                                modifier = Modifier.semantics { contentDescription = "打开酒馆角色卡库" }) {
                                 AutoAIIcon(name = "tavern")
                             }
                             IconButton(onClick = { showProfile = !showProfile }) { Icon(HugeIcons.PencilEdit01, "编辑角色") }
                         }
-                    }
-                    if (page == 0 && !assistantDefaults) item {
-                        CardGroup(title = { Text("RP 上下文预算调试") }) {
-                            item(headlineContent = { Text("当前会话预算") }, supportingContent = {
-                                Text(if (draft.requestBudgetOverride == null) "继承全局偏好" else if (draft.requestBudgetOverride == 0) "本会话关闭预算提醒" else "${draft.requestBudgetOverride} tokens")
-                            })
-                            formItem {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = { draft = draft.copy(requestBudgetOverride = null) }) { Text("继承") }
-                                TextButton(onClick = { draft = draft.copy(requestBudgetOverride = 0) }) { Text("关闭") }
-                                TextButton(onClick = { draft = draft.copy(requestBudgetOverride = draft.requestBudgetOverride?.takeIf { it > 0 } ?: 128000) }) { Text("自定义") }
-                            }
-                            Text(when (draft.requestBudgetStrictOverride) {
-                                true -> "严格审批：超个人预算时暂停"
-                                false -> "普通提醒：不暂停发送"
-                                null -> "审批方式继承全局"
-                            })
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = { draft = draft.copy(requestBudgetStrictOverride = null) }) { Text("继承") }
-                                TextButton(onClick = { draft = draft.copy(requestBudgetStrictOverride = false) }) { Text("仅提醒") }
-                                TextButton(onClick = { draft = draft.copy(requestBudgetStrictOverride = true) }) { Text("严格审批") }
-                            }
-                            if ((draft.requestBudgetOverride ?: 0) > 0) {
-                                me.rerere.ui.components.OutlinedNumberInput(
-                                    value = draft.requestBudgetOverride ?: 128000, onValueChange = { draft = draft.copy(requestBudgetOverride = it.coerceAtLeast(1)) }, modifier = Modifier.fillMaxWidth())
-                            }
-                            }
+                        if (!assistantDefaults && conversationId != null) {
+                            TextButton(onClick = { page = 4 }) { Text("立绘设置") }
                         }
                     }
                     if (page == 0) item {
                         CardGroup {
-                            item(
-                                headlineContent = { Text("启用 RP") },
-                                supportingContent = { Text("隔离普通身份、记忆、Dreaming、搜索及工具；保留本轮输入和有效历史/摘要。") },
-                                onClick = { if (order != null) draft = draft.copy(enabled = !draft.enabled) },
-                                trailingContent = { Switch(checked = draft.enabled, enabled = order != null, onCheckedChange = { draft = draft.copy(enabled = it) }) },
-                            )
-                            item(headlineContent = { Text("使用基础角色预设") },
-                                supportingContent = { Text("替换当前预设草稿；启用人设、性格、场景、用户身份、示例和历史插槽，角色卡不变。") },
-                                onClick = { draft = draft.copy(preset = basicRpPreset()) })
-
                             item(
                                 headlineContent = { Text("从当前助手迁移人设") },
                                 supportingContent = { Text("RP 不自动读取普通助手提示词。预览并复制到本会话角色描述；不删除源内容，顶部保存后生效。") },
@@ -394,7 +408,9 @@ fun RpEditor(
                     if (page == 2 && !assistantDefaults) item {
                         CardGroup {
                             formItem {
-                                RpWorldEditor(draft, pickWorld, { pickWorld = false }) { draft = draft.copy(world = it) }
+                                RpWorldEditor(draft, pickWorld, { pickWorld = false },
+                                    draft.worldInputWindow(modelContextLength, assistantMaxTokens),
+                                    onPageChange = { scope.launch { listState.scrollToItem(0) } }) { draft = draft.copy(world = it) }
                             }
                         }
                     }
@@ -404,12 +420,45 @@ fun RpEditor(
                                 formItem {
                                     Text("角色卡：${card.profile.character} · ${card.version}", style = MaterialTheme.typography.titleSmallEmphasized)
                                     Text("非空开场保存在同一首楼，仅发送选中项。已有剧情不会自动改写。", style = MaterialTheme.typography.bodySmall)
-                                    card.warnings.filter { it.startsWith("依赖缺失") }.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
-                                    draft.openingMessages().forEachIndexed { index, opening ->
-                                        FilterChip(selected = draft.openingIndex == index,
-                                            onClick = { draft = draft.copy(openingIndex = index) },
-                                            label = { Text(if (index == 0) "主开场" else "备选 $index") })
-                                        if (draft.openingIndex == index) Text(opening.take(4000).ifBlank { "（空开场）" })
+                                    card.warnings.filter {
+                                        it.startsWith("依赖缺失") && !it.startsWith("依赖缺失：角色 system_prompt / post_history_instructions 覆盖语义尚未实现")
+                                    }.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+                                    if (card.systemPrompt.isNotBlank()) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("使用角色系统提示")
+                                                Text("覆盖启用的 system main 插槽；若不存在则追加在历史前。默认关闭。", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            Switch(draft.useCardSystemPrompt, onCheckedChange = { draft = draft.copy(useCardSystemPrompt = it) })
+                                        }
+                                    }
+                                    if (card.postHistoryInstructions.isNotBlank()) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("使用角色后置指令")
+                                                Text("覆盖启用的 system 后置插槽；若不存在则追加在历史后。默认关闭。", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            Switch(draft.useCardPostHistoryInstructions, onCheckedChange = { draft = draft.copy(useCardPostHistoryInstructions = it) })
+                                        }
+                                    }
+                                    if (card.systemPrompt.isNotBlank() || card.postHistoryInstructions.isNotBlank()) {
+                                        Text("{{original}} 引用对应插槽的预设正文。没有正文时按空值处理。请在请求预览核对来源、角色与位置。关闭或不兼容的插槽不会被绕过。换卡需重新确认。", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    val openings = draft.openingMessages()
+                                    if (openings.isNotEmpty()) {
+                                        var chooseOpening by remember(card) { mutableStateOf(false) }
+                                        Box {
+                                            TextButton(onClick = { chooseOpening = true }, enabled = !busy) {
+                                                Text(if (draft.openingIndex == 0) "主开场 · 选择" else "备选 ${draft.openingIndex} · 选择")
+                                            }
+                                            DropdownMenu(expanded = chooseOpening, onDismissRequest = { chooseOpening = false }) {
+                                                openings.forEachIndexed { index, _ ->
+                                                    DropdownMenuItem(text = { Text(if (index == 0) "主开场" else "备选 $index") },
+                                                        onClick = { draft = draft.copy(openingIndex = index); chooseOpening = false })
+                                                }
+                                            }
+                                        }
+                                        Text(openings.getOrNull(draft.openingIndex).orEmpty().take(4000).ifBlank { "（空开场）" })
                                     }
                                 }
                             }
@@ -425,7 +474,9 @@ fun RpEditor(
                                     SelectionContainer {
                                         Text("保存前 · ${old.character} / ${old.user}\n描述：${old.description}\n性格：${old.personality}\n场景：${old.scenario}\n身份：${old.persona}", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    TextButton(onClick = { draft = draft.copy(profile = initial.profile, card = initial.card, openingIndex = initial.openingIndex) }) { Text("恢复原角色和身份") }
+                                    TextButton(onClick = { draft = draft.copy(profile = initial.profile, card = initial.card, openingIndex = initial.openingIndex,
+                                        useCardSystemPrompt = initial.useCardSystemPrompt,
+                                        useCardPostHistoryInstructions = initial.useCardPostHistoryInstructions) }) { Text("恢复原角色和身份") }
                                     Text("待保存的资料")
                                 }
                                 RpField("用户名称 · {{user}}", p.user) { draft = draft.copy(profile = p.copy(user = it)) }
@@ -439,14 +490,15 @@ fun RpEditor(
                     }
                     if (page == 0 && showReport) item {
                         val warnings = preset?.let {
-                            it.importWarnings + RpAssembler.diagnostics(it) +
-                                (if (order != null) RpAssembler.assemble(draft.copy(enabled = true), emptyList()).warnings else emptyList())
+                            it.currentImportWarnings() + RpAssembler.diagnostics(it) +
+                                (if (order != null) RpAssembler.assemble(draft.copy(enabled = true), emptyList(),
+                                    worldContextTokens = draft.copy(enabled = true).worldInputWindow(modelContextLength, assistantMaxTokens)).warnings else emptyList())
                         }.orEmpty().distinct()
                         SelectionContainer {
                             Text((listOf(
                                 "支持相对排序、system/user/assistant、基础资料宏。按连续正文深度注入，按 injection_order 升序，同序按 assistant/user/system 分组。",
-                                "示例通过 dialogueExamples 系统资料槽发送；静态世界书单独绑定，其他深度、触发器跳过并报告。角色覆盖指令和深度注保留但不应用。",
-                                "正则需在扩展页确认。递归世界书、任意脚本及部分高级宏未支持；依赖缺失表示该卡尚不可按原设计游玩。",
+                                "示例通过 dialogueExamples 系统资料槽发送；世界书单独绑定，未支持的位置和触发器跳过并报告。角色系统/后置指令需单独启用，角色深度注保留但不应用。",
+                                "正则需在扩展页确认。世界书递归次数可调。任意脚本及部分高级宏未支持；依赖缺失表示该卡尚不可按原设计游玩。",
                                 "RP 跳过普通提示词注入、模板、OCR、时间/工作区提醒及助手正则；保留本地文档转换。历史宏仅取本支正文，未知宏原样可见。",
                                 "源配置只作数据保留；密钥字段过滤，不执行脚本、不更换 API。",
                             ) + warnings).joinToString("\n\n"), style = MaterialTheme.typography.bodySmall)
@@ -461,26 +513,40 @@ fun RpEditor(
                                         else "已启用 ${rows.count { it.enabled }} / ${rows.size} 条 · 长按左侧排序，点名称编辑")
                                 },
                                 trailingContent = {
-                                    TextButton(enabled = !busy, onClick = { launcher.launch(arrayOf("application/json", "text/*")) }) { Text("导入") }
+                                    TextButton(enabled = !busy, onClick = { launcher.launch(arrayOf("*/*")) }) { Text("导入") }
                                 },
                             )
-                            item(
-                                headlineContent = { Text("启用 RP") },
-                                supportingContent = { Text("仅影响当前会话或新建会话的 RP 配置；不更改原模型与角色卡。") },
-                                trailingContent = {
-                                    Switch(checked = draft.enabled, enabled = order != null && !busy, onCheckedChange = { draft = draft.copy(enabled = it) })
-                                },
-                            )
+                            item(headlineContent = { Text("使用基础角色预设") },
+                                supportingContent = { Text("替换当前预设草稿；启用人设、性格、场景、用户身份、示例和历史插槽，角色卡不变。") },
+                                onClick = { if (!busy) draft = draft.copy(preset = basicRpPreset()) })
                             if (preset.orders.size > 1) formItem(headlineContent = { Text("预设顺序") }) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    preset.orders.forEach { candidate ->
-                                        FilterChip(selected = candidate.id == preset.selectedOrder, onClick = {
-                                            draft = draft.copy(preset = preset.copy(selectedOrder = candidate.id))
-                                        }, label = { Text(candidate.id, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                                var chooseOrder by remember(preset.orders) { mutableStateOf(false) }
+                                Box {
+                                    TextButton(onClick = { chooseOrder = true }, enabled = !busy) {
+                                        Text(preset.selectedOrder ?: "选择顺序", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    DropdownMenu(expanded = chooseOrder, onDismissRequest = { chooseOrder = false }) {
+                                        preset.orders.forEach { candidate ->
+                                            DropdownMenuItem(text = { Text(candidate.id, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
+                                                draft = draft.copy(preset = preset.copy(selectedOrder = candidate.id))
+                                                chooseOrder = false
+                                            })
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                    if ((page == 0 || page == 1) && !assistantDefaults) item {
+                        RpContextBudgetSummary(
+                            measuredTokens = budgetMeasuredTokens,
+                            budgetOverride = draft.requestBudgetOverride,
+                            globalBudget = globalRequestBudget,
+                            enabled = !busy,
+                            onClick = { showBudget = true },
+                        )
+                    }
+                    if (page == 1 && preset != null) item {
                         Spacer(Modifier.height(10.dp))
                         Text("提示词编排", modifier = Modifier.padding(horizontal = 4.dp),
                             style = MaterialTheme.typography.titleSmallEmphasized, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -532,6 +598,84 @@ fun RpEditor(
             }
         }
     }
+    if (showBudget && !assistantDefaults) RpContextBudgetDialog(
+        measuredTokens = budgetMeasuredTokens,
+        budgetOverride = draft.requestBudgetOverride,
+        strictOverride = draft.requestBudgetStrictOverride,
+        globalBudget = globalRequestBudget,
+        globalStrict = globalRequestBudgetStrict,
+        onBudgetChange = { draft = draft.copy(requestBudgetOverride = it) },
+        onStrictChange = { draft = draft.copy(requestBudgetStrictOverride = it) },
+        onDismiss = { showBudget = false },
+    )
+    if (showErrorDetails && errorMessage != null) AlertDialog(
+        onDismissRequest = { showErrorDetails = false },
+        title = { Text("操作未完成") },
+        text = { Text(errorMessage.orEmpty(), Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = { showErrorDetails = false; errorMessage = null }) { Text("关闭") } },
+    )
+    pendingPreset?.let { review ->
+        val (value, report) = review.value
+        val before = review.snapshot
+        val hasBeautyAttachment = report.attachments.any { it.kind == RpImportPreflight.Kind.REGEX }
+        var includeBeauty by remember(review) { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { review.cancel(); pendingPreset = null },
+            title = { Text("预设导入检查") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (hasBeautyAttachment) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = includeBeauty, onCheckedChange = { includeBeauty = it })
+                            Text("同时应用预设自带美化", Modifier.padding(start = 8.dp))
+                        }
+                        Text("只补入安全的静态 HTML/CSS 显示规则，保留原有规则及开关；不导入请求过滤、脚本或联网权限。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(report.describe())
+                    Text("预设条目 ${value.entries.size}；顺序方案 ${value.orders.size}。确认后点保存生效。")
+                    Text("新预设的互动权限、采样参数及扩展绑定需重新确认。")
+                    val warnings = value.importWarnings
+                    if (warnings.isNotEmpty()) {
+                        Text("兼容提示 ${warnings.size} 条", style = MaterialTheme.typography.titleSmall)
+                        // Never measure a concatenated tens-of-thousands-character Text in a dialog.
+                        // Render a bounded initial summary; the preset's report retains all entries.
+                        warnings.take(20).forEach { warning ->
+                            Text(warning.take(320), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (warnings.size > 20) Text("其余 ${warnings.size - 20} 条可在导入后的兼容报告中查看。",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                if (pendingPreset === review) {
+                    pendingPreset = null
+                    if (review.consume(draft) == null) errorMessage = "草稿已改变，请重新选择预设"
+                    else {
+                        val next = draft.copy(enabled = draft.enabled && value.selectedOrder != null, preset = value,
+                            extensions = draft.extensions.copy(interactiveHtml = false, presetSampling = false, bindings = emptyMap(),
+                                rules = if (hasBeautyAttachment && includeBeauty) draft.extensions.rules
+                                else draft.extensions.rules.filterNot { it.autoVisualSource == "preset" }))
+                        if (hasBeautyAttachment && includeBeauty) {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    val cards = withContext(Dispatchers.Default) { next.extensions.withPresetCards(value.source) }
+                                    if (draft == before) {
+                                        draft = next.copy(extensions = cards)
+                                        page = 1
+                                    } else errorMessage = "草稿已改变，请重试导入"
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) { errorMessage = e.message ?: "预设导入失败" }
+                                finally { busy = false }
+                            }
+                        } else { draft = next; page = 1 }
+                    }
+                }
+            }) { Text(if (hasBeautyAttachment && includeBeauty) "导入预设和美化" else "导入预设") } },
+            dismissButton = { TextButton(onClick = { review.cancel(); pendingPreset = null }) { Text("取消") } },
+        )
+    }
     if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("有未保存的修改") },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("放弃") }
@@ -539,18 +683,67 @@ fun RpEditor(
         },
         dismissButton = { TextButton(onClick = { discard = false }) { Text("继续编辑") } })
     if (confirmStory) AlertDialog(onDismissRequest = { confirmStory = false }, title = { Text("当前对话已有剧情") },
-        text = { Text("新建对话将使用所选开场。仅更新设置会保留原首楼与后续消息。") },
-        confirmButton = { TextButton(onClick = { save(true) }) { Text("用此卡新开对话") } },
-        dismissButton = { TextButton(onClick = { save(false) }) { Text("仅更新设置") } })
-    pendingCard?.let { card ->
+        text = { Text("默认仅更新当前会话角色设置，保留原首楼、预设和历史。另开新对话才使用所选开场。") },
+        confirmButton = { TextButton(onClick = { save(false) }) { Text("更新当前会话") } },
+        dismissButton = { TextButton(onClick = { save(true) }) { Text("另开新对话") } })
+    if (showRoleCardPreview) draft.card?.let { card ->
+        AlertDialog(onDismissRequest = { showRoleCardPreview = false },
+            title = { Text(card.profile.character.ifBlank { "角色卡内容" }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("角色卡原始资料，仅查看，不组装模型请求或执行脚本。", style = MaterialTheme.typography.bodySmall)
+                RpCardContentPreview(card)
+            } },
+            confirmButton = { TextButton(onClick = { showRoleCardPreview = false }) { Text("完成") } })
+    }
+    if (showCardLibrary) {
+        val basis = remember { draft }
+        RpCardLibraryDialog(
+            onClose = { showCardLibrary = false },
+            applyLabel = if (assistantDefaults) "绑定助手默认 RP 草稿" else "绑定当前对话草稿",
+            onImportSingle = {
+                showCardLibrary = false
+                cardLauncher.launch(arrayOf("*/*"))
+            },
+            onImportDocument = { showCardLibrary = false; showRoleDocument = true },
+        ) { card ->
+            if (draft == basis) {
+                draft = draft.withCard(card)
+                page = 0
+                showProfile = true
+                showReport = false
+            } else errorMessage = "草稿已改变，请重新选择角色卡"
+            showCardLibrary = false
+        }
+    }
+    if (showRoleDocument) {
+        val basis = remember { draft }
+        AlertDialog(onDismissRequest = { showRoleDocument = false }, title = { Text("从文档导入角色描述") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("仅更新当前 RP 草稿的角色描述，不作为角色卡入库。确认导入后仍需保存当前 RP 草稿。")
+                    DocumentImport(basis.profile.description, role = true, enabled = !busy) { result ->
+                        if (draft == basis) {
+                            draft = draft.withDocumentDescription(result)
+                            page = 0
+                            showProfile = true
+                        } else errorMessage = "草稿已改变，请重新导入文档"
+                        showRoleDocument = false
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showRoleDocument = false }) { Text("返回") } })
+    }
+    pendingCard?.let { review ->
+        val (card, report) = review.value
         AlertDialog(
-            onDismissRequest = { pendingCard = null },
+            onDismissRequest = { review.cancel(); pendingCard = null },
             title = { Text("导入预览 · ${card.profile.character}") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(report.describe())
                     if (!assistantDefaults && card.embeddedBook != null) Text("含世界书。导入后点击「读取卡内世界书」单独确认。")
                     draft.world?.let { Text("换卡后仍保留原世界书 ${it.source}，如不需要请在保存前解绑。") }
-                    Text("版本 ${card.version}；确认只更新草稿，顶部保存后生效。确认后在草稿启用 RP（需有可用预设方案），可在角色页关闭。")
+                    Text("版本 ${card.version}；确认只更新草稿，顶部保存后生效。保留现有预设、世界书与 RP 启用状态；如需开启 RP，请使用顶部开关。")
                     Text("描述：${card.profile.description.take(3000)}")
                     Text("性格：${card.profile.personality.take(2000)}")
                     Text("场景：${card.profile.scenario.take(2000)}")
@@ -562,13 +755,18 @@ fun RpEditor(
                 }
             },
             confirmButton = { TextButton(onClick = {
-                draft = draft.withCard(card).copy(enabled = order != null || draft.enabled)
-                page = 0
-                pendingCard = null
-                showReport = false
-                showProfile = false
+                if (pendingCard === review) {
+                    pendingCard = null
+                    if (review.consume(draft) == null) errorMessage = "草稿已改变，请重新选择角色卡"
+                    else {
+                        draft = draft.withCard(card)
+                        page = 0
+                        showReport = false
+                        showProfile = false
+                    }
+                }
             }) { Text("确认导入草稿") } },
-            dismissButton = { TextButton(onClick = { pendingCard = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { review.cancel(); pendingCard = null }) { Text("取消") } },
         )
     }
     if (showMigration) {
@@ -615,6 +813,7 @@ fun RpEditor(
                     Text("请求消息预览 · ${messages.size} 条", style = MaterialTheme.typography.titleMediumEmphasized)
                     TextButton(onClick = { preview = null }) { Text("关闭") }
                     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        result.projection?.let { note -> item { Text(note, style = MaterialTheme.typography.bodySmall) } }
                         item { Text("只取本支有效历史，未选开场、其他候选和分支均排除。场外作者笔记不发送，不猜测正文中的心理活动。", style = MaterialTheme.typography.bodySmall) }
                         itemsIndexed(messages) { index, message ->
                             Text(result.sources.getOrNull(index).orEmpty(), color = MaterialTheme.colorScheme.primary)
@@ -630,6 +829,9 @@ fun RpEditor(
         }
     }
 }
+
+internal fun RpConfig.withDocumentDescription(value: String) =
+    copy(profile = profile.copy(description = value))
 
 @Composable
 private fun RpField(label: String, value: String, onChange: (String) -> Unit) {
@@ -653,6 +855,7 @@ private fun RpEntryDialog(entry: RpEntry, onDismiss: () -> Unit, onSave: (RpEntr
                         FilterChip(selected = edit.role == role, onClick = { edit = edit.copy(role = role) }, label = { Text(role) })
                     }
                 }
+                if (!edit.marker) DocumentImport(edit.content) { edit = edit.copy(content = it) }
                 if (!edit.marker) RpField("内容", edit.content) { edit = edit.copy(content = it) }
                 Text("位置=${edit.position} · depth=${edit.depth} · order=${edit.injectionOrder}；导入值保留。其他深度/触发器不执行。")
             }

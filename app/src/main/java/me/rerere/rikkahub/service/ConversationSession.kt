@@ -18,6 +18,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.cancelInterruptedTools
+import me.rerere.rikkahub.data.model.deleteMessage
+import me.rerere.rikkahub.data.model.canBindChatWorld
 import me.rerere.rikkahub.data.model.cleanHistory
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import java.time.Instant
@@ -37,6 +40,12 @@ interface ConversationStore {
 
     /** [previous] 是上次落库或加载时的状态，从未落库的新会话为 null */
     suspend fun write(previous: Conversation?, current: Conversation)
+
+    /** Signal when the history transaction has committed, before any derived work. */
+    suspend fun writeTracked(previous: Conversation?, current: Conversation, onCommitted: () -> Unit) {
+        write(previous, current)
+        onCommitted()
+    }
 }
 
 /**
@@ -60,6 +69,7 @@ class ConversationSession(
     val state: StateFlow<Conversation> = _state.asStateFlow()
     private val initializationMutex = Mutex()
     private val writeMutex = Mutex()
+    @Volatile private var configDraftSaving = false
 
     @Volatile
     var isInitialized = false
@@ -78,6 +88,7 @@ class ConversationSession(
         private set
 
     val inbox = ConversationInbox()
+    internal val imageMutex = Mutex()
     internal val tavernEventMutex = Mutex()
     @Volatile
     internal var tavernCompletedReplyId: Uuid? = null
@@ -102,19 +113,85 @@ class ConversationSession(
     ): Boolean {
         val prepare = store.prepareWrite()
         return writeMutex.withLock {
+            var inserted = false
             synchronized(this) {
                 if (!isInitialized || incarnation != expectedIncarnation || !authorized()) return@withLock false
                 if (state.value.messageNodes.none { node -> node.messages.any { it.id == message.id } }) {
                     update {
-                        it.upsertMessage(message.id, message).copy(updateAt = Instant.now(), chatSuggestions = emptyList())
+                        it.upsertMessage(message.id, message.copy(duplexSendOnly = !answer)).copy(updateAt = Instant.now(), chatSuggestions = emptyList())
                     }
-                    duplexInputKnown.update { it + message.id }
-                    if (answer) duplexUnread.update { it + message.id }
+                    inserted = true
                 }
             }
-            withContext(NonCancellable) { flushLocked(prepare) }
+            // Publish a new input only when the history transaction is committed. A failed
+            // write must not start an extra provider request for an unsaved composer draft.
+            var committed = false
+            fun publishCommitted() {
+                if (committed) return
+                committed = true
+                if (!inserted) return // Duplicate composer ID: never answer the second time.
+                synchronized(this) {
+                    duplexInputKnown.update { it + message.id }
+                    // Stop can pause the inbox while a history write is still in flight.
+                    // Keep the user's durable message, but do not auto-answer after Stop.
+                    if (answer && !inbox.state.value.paused) duplexUnread.update { it + message.id }
+                }
+            }
+            try {
+                withContext(NonCancellable) {
+                    flushLocked(prepare, onCommitted = ::publishCommitted)
+                    publishCommitted()
+                }
+            } catch (e: Exception) {
+                if (inserted && !committed) {
+                    // Only remove this failed submission; a concurrently produced tool
+                    // result or another history change must survive the rollback.
+                    update { latest -> latest.deleteMessage(message.id) ?: latest }
+                }
+                throw e
+            }
             true
         }
+    }
+
+    /** The UI starts this coroutine undispatched while accepting a send. Its lock is acquired
+     * or queued before acceptance returns, so a tool-boundary waiter cannot overtake it. */
+    internal suspend fun appendDuplexSubmission(
+        expectedIncarnation: Int,
+        message: me.rerere.ai.ui.UIMessage,
+        answer: Boolean,
+        authorized: () -> Boolean,
+        afterPersist: suspend () -> Unit = {},
+    ): Boolean = tavernEventMutex.withLock {
+        appendDuplexInput(expectedIncarnation, message, answer, authorized).also { accepted ->
+            if (accepted) afterPersist()
+        }
+    }
+
+    /** This is called by the real agent loop after the WHOLE tool batch completed and
+     * before the next provider request. Wait for sends accepted during that batch to finish
+     * writing under the same FIFO mutex, then choose the next immutable history snapshot. */
+    internal suspend fun pauseDuplexAtToolBoundary(step: DuplexStep, message: me.rerere.ai.ui.UIMessage): Boolean =
+        tavernEventMutex.withLock {
+            if (!step.hasIncomingInput(duplexUnread.value, state.value.currentMessages) || inbox.state.value.paused ||
+                message.getTools().isEmpty() || message.getTools().any { !it.isExecuted }) return@withLock false
+            step.yieldedToolMessageId = message.id
+            true
+        }
+
+    /** An explicitly completed approval can resume after process death. The already
+     * visible suffix is not re-sent as a new message, and send-only intent survives. */
+    @Synchronized
+    internal fun restoreDuplexApprovalSuffix(resumeNodeId: Uuid) {
+        val current = state.value
+        val index = current.messageNodes.indexOfFirst { it.id == resumeNodeId }
+        if (index < 0) return
+        val suffix = current.currentMessages.drop(index + 1).filter {
+            it.role == me.rerere.ai.core.MessageRole.USER && !it.isSynthetic
+        }
+        val restored = suffix.filter { it.id !in duplexInputKnown.value && !it.duplexSendOnly }.map { it.id }
+        if (restored.isNotEmpty()) duplexUnread.update { it + restored }
+        duplexInputKnown.update { it + suffix.map { message -> message.id } }
     }
 
     /**
@@ -148,6 +225,7 @@ class ConversationSession(
     @Synchronized
     fun tryUpdate(transform: (Conversation) -> Conversation?): Conversation? {
         check(isInitialized) { "Conversation $id is not loaded yet" }
+        check(!configDraftSaving) { "正在保存会话配置，请保存结束后再修改。" }
         val updated = transform(_state.value) ?: return null
         require(updated.id == id)
         _state.value = updated
@@ -172,13 +250,19 @@ class ConversationSession(
     }
 
     /** Shared flush implementation; callers must hold writeMutex. */
-    private suspend fun flushLocked(prepare: ((Conversation) -> Conversation)? = null, allowEmpty: Boolean = false): Conversation {
+    private suspend fun flushLocked(
+        prepare: ((Conversation) -> Conversation)? = null,
+        allowEmpty: Boolean = false,
+        onCommitted: (() -> Unit)? = null,
+    ): Conversation {
         val latest = state.value
         if (latest === lastWritten && (!allowEmpty || existsInDatabase)) return latest
         // 普通空白会话不落库；已保存的 RP 预设即使没有消息也要持久化。
-        if (!allowEmpty && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty() && latest.config?.rp?.preset == null && latest.config?.rp?.card == null && latest.config?.rp?.world == null) return latest
+        if (!allowEmpty && !existsInDatabase && latest.title.isBlank() && latest.messageNodes.isEmpty() && latest.config?.rp?.preset == null && latest.config?.rp?.card == null && latest.config?.rp?.world == null && latest.config?.chatWorld == null) return latest
         val current = update(prepare ?: store.prepareWrite())
-        store.write(previous = lastWritten.takeIf { existsInDatabase }, current = current)
+        val previous = lastWritten.takeIf { existsInDatabase }
+        if (onCommitted == null) store.write(previous, current)
+        else store.writeTracked(previous, current, onCommitted)
         lastWritten = current
         existsInDatabase = true
         return current
@@ -255,6 +339,119 @@ class ConversationSession(
         }
     }
 
+    @Synchronized
+    internal fun <T> withHybridTarget(expected: Conversation, block: () -> T): T {
+        check(isInitialized && state.value === expected && canStartNextTurn &&
+            activeJobs.isEmpty() && submittingMessage == null && inbox.state.value.items.isEmpty() &&
+            !duplexRunning && duplexUnread.value.isEmpty()) { "会话已变化或正在处理任务，请重新选择" }
+        return block()
+    }
+
+    internal suspend fun commitChatWorld(
+        expected: Conversation,
+        world: me.rerere.rikkahub.data.rp.RpWorld?,
+        bind: (Conversation) -> Conversation,
+    ) = commitConfigDraft(expected) { current ->
+        check(current.canBindChatWorld())
+        val bound = bind(current)
+        bound.copy(config = checkNotNull(bound.config).copy(chatWorld = world))
+    }
+
+    internal suspend fun commitRpDraft(transform: (Conversation) -> Conversation) =
+        commitConfigDraft(null, transform)
+
+    internal suspend fun commitNewConversationMetadata(transform: (Conversation) -> Conversation) =
+        commitConfigDraft(null, transform)
+
+    /**
+     * Keep a configuration draft private until its history/metadata transaction commits.
+     * Admission and publication use the session monitor, but no suspend call holds that monitor.
+     * The write mutex serializes competing durable operations. New generation and direct in-memory
+     * edits are fenced for the duration; old state remains intact if Room rejects the draft.
+     */
+    private suspend fun commitConfigDraft(
+        expected: Conversation?,
+        transform: (Conversation) -> Conversation,
+    ) {
+        val caller = currentCoroutineContext()
+        val prepare = store.prepareWrite()
+        writeMutex.withLock {
+            val (before, draft) = synchronized(this) {
+                caller.ensureActive()
+                val before = state.value
+                withHybridTarget(expected ?: before) {
+                    val draft = prepare(transform(before))
+                    require(draft.id == id)
+                    configDraftSaving = true
+                    before to draft
+                }
+            }
+            try {
+                // A cancellation before admission writes nothing; once admitted make the single
+                // transaction and its publication inseparable, including a post-commit derived failure.
+                withContext(NonCancellable) {
+                    val previous = lastWritten.takeIf { existsInDatabase }
+                    var committed = false
+                    fun publish() {
+                        if (committed) return
+                        committed = true
+                        synchronized(this@ConversationSession) {
+                            check(state.value === before) { "Configuration save admission changed unexpectedly" }
+                            _state.value = draft
+                            lastWritten = draft
+                            existsInDatabase = true
+                        }
+                    }
+                    store.writeTracked(previous, draft, ::publish)
+                    publish()
+                }
+            } finally {
+                synchronized(this) { configDraftSaving = false }
+            }
+        }
+    }
+
+    /** Durable selected-completion event, including while its own generation job is awaiting
+     * the event. Admission fences competing updates, never holds a monitor across Room I/O. */
+    internal suspend fun commitTavernEvent(expectedIncarnation: Int, transform: (Conversation) -> Conversation?): Conversation? {
+        val caller = currentCoroutineContext()
+        val prepare = store.prepareWrite()
+        return writeMutex.withLock {
+            val (before, draft) = synchronized(this) {
+                caller.ensureActive()
+                if (!isInitialized || incarnation != expectedIncarnation || configDraftSaving) return@withLock null
+                val before = state.value
+                val proposed = transform(before) ?: return@withLock null
+                if (proposed == before) return@withLock before
+                val draft = prepare(proposed)
+                require(draft.id == id)
+                configDraftSaving = true
+                before to draft
+            }
+            try {
+                withContext(NonCancellable) {
+                    val previous = lastWritten.takeIf { existsInDatabase }
+                    var committed = false
+                    fun publish() {
+                        if (committed) return
+                        synchronized(this@ConversationSession) {
+                            check(state.value === before) { "Tavern event admission changed unexpectedly" }
+                            _state.value = draft
+                            lastWritten = draft
+                            existsInDatabase = true
+                            committed = true
+                        }
+                    }
+                    store.writeTracked(previous, draft, ::publish)
+                    publish()
+                    draft
+                }
+            } finally {
+                synchronized(this) { configDraftSaving = false }
+            }
+        }
+    }
+
     /** History maintenance follows the same serialization as companion delivery. */
     internal suspend fun cleanupHistory(kind: me.rerere.rikkahub.data.model.HistoryCleanupKind): Int {
         val prepare = store.prepareWrite()
@@ -298,20 +495,35 @@ class ConversationSession(
         expected: Conversation,
         message: me.rerere.ai.ui.UIMessage,
         authorized: () -> Boolean,
+    ): Conversation? = appendDirect(expected, message, authorized = { existsInDatabase && authorized() })
+
+    internal suspend fun appendDirect(
+        expected: Conversation,
+        message: me.rerere.ai.ui.UIMessage,
+        onCommitted: () -> Unit = {},
+        authorized: () -> Boolean,
     ): Conversation? {
         val prepare = store.prepareWrite()
         return writeMutex.withLock {
             synchronized(this) {
-                if (!existsInDatabase || !canStartNextTurn || submittingMessage != null ||
+                if (!isInitialized || !canStartNextTurn || submittingMessage != null ||
                     inbox.state.value.items.isNotEmpty() || duplexUnread.value.isNotEmpty() || state.value != expected || !authorized()
                 ) return@withLock null
                 update { it.upsertMessage(message.id, message).copy(updateAt = Instant.now(), chatSuggestions = emptyList()) }
             }
             withContext(NonCancellable) {
+                var committed = false
                 try {
-                    flushLocked(prepare)
+                    flushLocked(prepare, onCommitted = {
+                        committed = true
+                        onCommitted()
+                    })
                 } catch (e: Exception) {
-                    update { current -> current.copy(messageNodes = current.messageNodes.filterNot { it.id == message.id }) }
+                    // A failed index or cleanup must not turn a later flush into a deletion.
+                    // Leave lastWritten unchanged so the next flush retries derived work.
+                    if (!committed) {
+                        update { current -> current.copy(messageNodes = current.messageNodes.filterNot { it.id == message.id }) }
+                    }
                     throw e
                 }
             }
@@ -341,7 +553,16 @@ class ConversationSession(
                     ).copy(updateAt = Instant.now())
                 }
             }
-            flushLocked(prepare)
+            var committed = false
+            try {
+                flushLocked(prepare, onCommitted = { committed = true })
+            } catch (e: Exception) {
+                // A later ordinary flush must not publish an uncommitted background delivery.
+                if (!committed) {
+                    update { current -> current.copy(messageNodes = current.messageNodes.filterNot { it.id == taskId }) }
+                }
+                throw e
+            }
             true
         }
     }
@@ -374,9 +595,14 @@ class ConversationSession(
             if (incarnation != expectedIncarnation) return@withLock false
             val (before, updated) = synchronized(this) {
                 val before = _state.value
-                before to update(transform)
+                before to transform(before).also { require(it.id == id) }
             }
-            persist(updated)
+            // Do not expose a rejected metadata edit. Preserve any history appended while
+            // the single-column transaction is running.
+            withContext(NonCancellable) {
+                persist(updated)
+                update { latest -> if (latest === before) updated else transform(latest) }
+            }
             // 改之前内存和数据库一致，按列写完两边又一致了，回收时不必整份重写；
             // 之后如果又有别的修改，内存已经不是 updated 这个实例，仍然算作没落库
             if (existsInDatabase && lastWritten === before) lastWritten = updated
@@ -419,11 +645,15 @@ class ConversationSession(
     }
 
     // 失败和取消也必须保存已收到的内容，且保存完成前不能释放生成任务。
-    suspend fun finishGeneration(): Conversation = withContext(NonCancellable) {
-        update { current ->
-            current.copy(
+    suspend fun finishGeneration(epoch: Long? = null, replyId: Uuid? = null): Conversation = withContext(NonCancellable) {
+        // Check inside the same synchronized transform as the state mutation. A
+        // superseded job may flush current state but may not finish a successor's reasoning.
+        tryUpdate { current ->
+            if (epoch != null && generationNumber != epoch) null else current.copy(
                 messageNodes = current.messageNodes.map { node ->
-                    node.copy(messages = node.messages.map { it.finishReasoning() })
+                    node.copy(messages = node.messages.map { message ->
+                        if (epoch == null || message.id == replyId) message.finishReasoning() else message
+                    })
                 },
                 updateAt = Instant.now(),
             )
@@ -451,6 +681,7 @@ class ConversationSession(
 
     // 生成任务（内聚在 session 中）
     private val _generationJob = MutableStateFlow<Job?>(null)
+    private var generationNumber = 0L
     private val activeJobs = mutableSetOf<Job>()
     val generationJob: StateFlow<Job?> = _generationJob.asStateFlow()
     val isGenerating: Boolean get() = _generationJob.value?.isActive == true
@@ -464,7 +695,7 @@ class ConversationSession(
      * 压缩也占任务槽，所以压缩期间同样不会开始。
      */
     val canStartNextTurn: Boolean
-        get() = _generationJob.value == null && !state.value.isAwaitingToolApproval
+        get() = !configDraftSaving && _generationJob.value == null && !state.value.isAwaitingToolApproval
 
     // 自动压缩已经为哪条回复试过；压缩失败后不再为同一条回复反复重试
     @Volatile
@@ -487,8 +718,15 @@ class ConversationSession(
 
     @Synchronized
     fun setJob(job: Job?, cancelPrevious: Boolean = true, activity: SessionActivity = SessionActivity.Generating) {
+        if (job != null && configDraftSaving) {
+            job.cancel()
+            error("正在保存会话配置，请保存结束后再生成。")
+        }
         val previous = _generationJob.value
-        if (job != null) generationStartedAt.value = System.currentTimeMillis()
+        if (job != null) {
+            generationNumber++
+            generationStartedAt.value = System.currentTimeMillis()
+        }
         // 先于任务槽更新，界面看到新任务时类型已经对了
         _activity.value = activity.takeIf { job != null }
         _generationJob.value = job
@@ -511,6 +749,28 @@ class ConversationSession(
     }
 
     fun getJob(): Job? = _generationJob.value
+
+    @Synchronized
+    internal fun generationEpoch(): Long = generationNumber
+
+    @Synchronized
+    internal fun ownsGeneration(epoch: Long): Boolean = generationNumber == epoch
+
+    internal suspend fun stopGeneration() {
+        val (number, version, jobs) = synchronized(this) {
+            inbox.pause()
+            duplexUnread.value = emptySet()
+            Triple(generationNumber, incarnation, cancelJobs())
+        }
+        if (jobs.isEmpty()) return
+        jobs.forEach { it.join() }
+        // A successor can even finish while the old job unwinds, leaving the slot empty again.
+        synchronized(this) {
+            if (!isInitialized || version != incarnation || number != generationNumber) return
+            tryUpdate { it.cancelInterruptedTools(replyMessageId.value) }
+        }
+        flush()
+    }
 
     /** 占着任务槽的任务中途换了在做的事（生成回复的中途压缩上下文）；槽空着时不改 */
     @Synchronized
@@ -536,7 +796,7 @@ class ConversationSession(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to persist conversation $id before eviction", e)
+                    Log.e(TAG, chatDiagnostic("Failed to persist conversation before eviction", e))
                     return@launch
                 }
                 onIdle(id)

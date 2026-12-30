@@ -8,6 +8,10 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.repository.FakeMemoryDAO
+import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.memoryId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -15,6 +19,29 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class MemoryConsolidatorTest {
+    @Test
+    fun revokedAutomaticDraftStaysPrivateUntilManualReview() = runBlocking {
+        val repository = MemoryRepository(FakeMemoryDAO())
+        val owner = Assistant(enableMemory = true, autoConsolidateMemory = true)
+        val store = owner.memoryId
+        val draft = repository.createDraft(store)
+        val path = "/profile.md"
+        draft.repository.writeFile(store, path, "synthetic", MemoryRepository.NEW_FILE_VERSION)
+        suspend fun commit(current: Assistant, automatic: Boolean) {
+            repository.commitDraft(draft) { persist ->
+                if (current.canConsolidate(store, automatic)) persist()
+            }
+        }
+        val manual = owner.copy(autoConsolidateMemory = false)
+        commit(manual, true)
+        commit(owner.copy(enableMemory = false), false)
+        commit(owner.copy(useGlobalMemory = true), false)
+        commit(owner.copy(id = Uuid.random()), true)
+        assertNull(repository.getFile(store, path))
+        commit(manual, false)
+        assertEquals("synthetic", repository.getFile(store, path)?.content)
+    }
+
     private val zone = TimeZone.UTC
 
     private fun minute(minute: Int) = LocalDateTime(2026, 1, 1, 10, minute)

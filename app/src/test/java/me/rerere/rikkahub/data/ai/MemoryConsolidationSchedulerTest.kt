@@ -21,7 +21,7 @@ class MemoryConsolidationSchedulerTest {
     private val chat = Conversation(assistantId = Uuid.random(), messageNodes = emptyList())
     private val otherChat = Conversation(assistantId = Uuid.random(), messageNodes = emptyList())
 
-    private class Call(val conversationIds: Set<Uuid>, val fullReview: Boolean)
+    private class Call(val conversationIds: Set<Uuid>, val fullReview: Boolean, val automatic: Boolean)
 
     /** 扮演数据库和模型：[pending] 是还没整理的轮数，整理成功后清掉 */
     private inner class FakeWorker : MemoryConsolidationWorker {
@@ -71,8 +71,9 @@ class MemoryConsolidationSchedulerTest {
             memoryId: String,
             conversationIds: Set<Uuid>,
             fullReview: Boolean,
+            automatic: Boolean,
         ): MemoryConsolidationRun? {
-            calls += Call(conversationIds, fullReview)
+            calls += Call(conversationIds, fullReview, automatic)
             gate?.await()
             failure?.let { throw it }
             val batch = conversationIds.take(perRun)
@@ -131,6 +132,7 @@ class MemoryConsolidationSchedulerTest {
 
         assertEquals(listOf(setOf(chat.id)), worker.calls.map { it.conversationIds })
         assertFalse(worker.calls.single().fullReview)
+        assertTrue(worker.calls.single().automatic)
         assertEquals(0, scheduler.statusOf(memoryId).first().pendingTurns)
     }
 
@@ -457,6 +459,7 @@ class MemoryConsolidationSchedulerTest {
         assertEquals(3, worker.calls.size)
         // 只有第一批顺带清理整个记忆库
         assertEquals(listOf(true, false, false), worker.calls.map { it.fullReview })
+        assertTrue(worker.calls.none { it.automatic })
         val status = scheduler.statusOf(memoryId).first()
         assertEquals(0, status.pendingTurns)
         assertFalse(status.running)

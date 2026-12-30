@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.ui.components.ai
 
-/** Keep all 48 dp touch targets and a usable text area on compact devices. */
+/** Action-toolbar state and outer padding. The editor always occupies its own full-width row. */
 internal data class GlassComposerLayout(
-    val compact: Boolean,
+    val densePadding: Boolean,
     val showMicrophone: Boolean,
     val showSend: Boolean,
 )
@@ -20,16 +20,12 @@ internal fun glassComposerLayout(
 ): GlassComposerLayout {
     val mic = !voiceActive && (asrRecording || (asrAvailable && !hasDraft))
     val send = !asrRecording && (hasDraft || generating || !mic)
-    // Plus/mic/send are independent touch targets; reserve text width even when two
-    // actions are visible. Existing two-row layout remains the accessible fallback.
-    // Reserve the widest action combination so incoming text/voice never switches layout mid-draft.
-    // The TextField can additionally contain a 48 dp quick-message icon and a fullscreen editor
-    // icon. At 300 dp, quick messages with a long draft would leave the actual text almost no space.
-    // Large text also needs proportionally more room (do not disable accessibility font scaling).
+    // Dense outer padding is allowed only at sufficient width; the editor never
+    // shares a horizontal row with action buttons and never changes its orientation.
     val scale = fontScale.takeIf { it.isFinite() && it > 0f }?.coerceAtLeast(1f) ?: 1f
     val minWidth = 300f + (if (hasQuickMessages) 48f else 0f) + (scale - 1f) * 64f
-    val compact = !editing && widthDp.isFinite() && widthDp >= minWidth
-    return GlassComposerLayout(compact, mic, send)
+    val densePadding = !editing && widthDp.isFinite() && widthDp >= minWidth
+    return GlassComposerLayout(densePadding, mic, send)
 }
 
 /** Grow with wrapped text, but leave most of the keyboard-visible window for conversation. */

@@ -430,18 +430,19 @@ internal fun MessageDeliveryCard(
         switchItem(o.continuous, { value -> onChange { it.copy(continuous = value) } }, supportingContent = {
             Text("普通聊天和主动联系通常只回复一条，有自然停顿时才分多条。")
         }) { Text("允许连续回复") }
-        switchItem(o.realtime, { value -> onChange { it.copy(realtime = value) } }, supportingContent = {
-            Text("即时双向交流，双方可随时发消息和插话。等待时不消耗模型请求；离开页面或停止即结束等待。默认关闭。")
-        }) { Text("实时对话模式") }
+        formItem {
+            Text(if (o.realtime) "当前助手：实时插话" else "当前助手：普通排队")
+            Text("在聊天输入区切换模式。普通发送默认排队；实时模式在一批工具完成后优先带上新消息。打开后新回合使用实时模式，关闭后新发送排队，已送达的消息仍保留。等待时不消耗请求。", style = MaterialTheme.typography.bodySmall)
+        }
         if (o.realtime) {
             number("等待新消息（0 秒关闭）", o.realtimeWaitSeconds.coerceIn(0, 120), 0..120, 10, "秒") { value ->
                 onChange { it.copy(realtimeWaitSeconds = value) }
             }
         }
+        switchItem(o.rpContinuous, { value -> onChange { it.copy(rpContinuous = value) } }, supportingContent = {
+            Text("RP 默认保持普通轮次；仅明确允许后才能使用本助手已经启用的连续回复或实时模式。剧情工具权限不变。")
+        }) { Text("允许 RP 使用消息模式") }
         if (o.continuous || o.realtime) {
-            switchItem(o.rpContinuous, { value -> onChange { it.copy(rpContinuous = value) } }, supportingContent = {
-                Text("RP 写作默认保持单条、普通轮次。仅明确开启后才允许本助手在 RP 使用已启用的连续回复或实时模式。")
-            }) { Text("RP 也允许多条回复") }
             number("每次最多", o.maxBubbles, 1..5, 1, "条") { value -> onChange { it.copy(count = value) } }
             number("最短间隔", o.low.coerceIn(200, 5000), 200..5000, 100, "毫秒") { value ->
                 onChange { it.copy(low = value, high = maxOf(value, it.high).coerceAtMost(8000)) }

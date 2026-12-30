@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_image_generations_path">Image generation API path</string>
+    <string name="provider_image_edits_path">Image editing API path</string>
+    <string name="provider_image_size_supported">Send image size parameter</string>
+    <string name="provider_image_edit_via_generations">Edit via image generation references</string>
+</resources>

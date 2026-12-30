@@ -7,7 +7,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.merge
+import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
+import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
@@ -28,6 +31,7 @@ enum class UsageSource {
     TRANSLATION,
     MEMORY,
     OCR,
+    IMAGE_GENERATION,
 }
 
 /** 记录用量时附带的归属信息 */
@@ -52,12 +56,16 @@ class UsageRecorder(
 
     private fun record(tag: UsageTag, providerSetting: ProviderSetting, params: TextGenerationParams, usage: TokenUsage) {
         if (usage.promptTokens <= 0 && usage.completionTokens <= 0) return
+        insert(tag, providerSetting, params.model, usage)
+    }
+
+    private fun insert(tag: UsageTag, providerSetting: ProviderSetting, model: Model, usage: TokenUsage) {
         val record = UsageRecordEntity(
             createdAt = System.currentTimeMillis(),
             source = tag.source.name,
             providerId = providerSetting.id.toString(),
-            modelId = params.model.id.toString(),
-            modelName = params.model.modelId,
+            modelId = model.id.toString(),
+            modelName = model.modelId,
             assistantId = tag.assistantId?.toString(),
             conversationId = tag.conversationId?.toString(),
             promptTokens = usage.promptTokens,
@@ -75,6 +83,15 @@ class UsageRecorder(
         private val delegate: Provider<T>,
         private val tag: UsageTag,
     ) : Provider<T> by delegate {
+        override suspend fun generateImage(
+            providerSetting: ProviderSetting,
+            params: ImageGenerationParams,
+        ): Flow<ImageGenerationItem> = flow {
+            // ImageGenerationItem has no token counts. Count each collected request without estimating a price.
+            insert(tag.copy(source = UsageSource.IMAGE_GENERATION), providerSetting, params.model, TokenUsage())
+            delegate.generateImage(providerSetting, params).collect { emit(it) }
+        }
+
         override suspend fun generateText(
             providerSetting: T,
             messages: List<UIMessage>,

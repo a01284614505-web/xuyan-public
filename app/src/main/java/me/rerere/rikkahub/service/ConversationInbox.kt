@@ -24,7 +24,18 @@ data class QueuedMessage(
     val reply: CompletableDeferred<String?>? = null,
     val storySource: Uuid? = null,
     val asCharacter: Boolean = false,
+    val nativeBranch: List<Uuid>? = null,
+    // A fresh in-memory edit lease on each successful begin. The message ID alone is not an edit identity.
+    val editToken: Uuid? = null,
 ) : InboxItem
+
+/** Carries the original conversation and exact edit instance across UI disposal/recomposition. */
+data class QueuedMessageEdit(
+    val conversationId: Uuid,
+    val messageId: Uuid,
+    val token: Uuid,
+    val parts: List<UIMessagePart>,
+)
 
 /**
  * 运行时事件，例如后台命令结束：正在生成时在下一步请求模型前插进这一轮，空闲时单独开一轮。
@@ -75,11 +86,18 @@ class MessageQueuePausedException : IllegalStateException()
 class ConversationInbox {
     private val mutableState = MutableStateFlow(InboxState())
     val state = mutableState.asStateFlow()
+    // A later explicit pause must win even while the interruption is joining the old job.
+    private var pendingInterruption: Uuid? = null
+    // Compatibility only: tokenless callers may complete the first legacy edit of an ID, never a reopen.
+    // Keep the first lease identity for this inbox lifetime, including if a message ID is re-enqueued.
+    private val firstEdits = mutableMapOf<Uuid, Uuid?>()
 
     @Synchronized
     fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null,
-        storySource: Uuid? = null, asCharacter: Boolean = false, messageId: Uuid = Uuid.random()) {
-        if (parts.isEmptyInputMessage()) {
+        storySource: Uuid? = null, asCharacter: Boolean = false, messageId: Uuid = Uuid.random(),
+        nativeBranch: List<Uuid>? = null) {
+        if (parts.isEmptyInputMessage() || state.value.items.any { it.id == messageId }) {
+            if (reply != null && state.value.messages.any { it.reply === reply }) return
             reply?.complete(null)
             return
         }
@@ -91,6 +109,7 @@ class ConversationInbox {
                 reply = reply,
                 storySource = storySource,
                 asCharacter = asCharacter,
+                nativeBranch = nativeBranch,
             ),
         )
     }
@@ -99,6 +118,7 @@ class ConversationInbox {
     @Synchronized
     fun insertInterruption(parts: List<UIMessagePart>, messageId: Uuid = Uuid.random()): Uuid {
         val message = QueuedMessage(id = messageId, parts = parts.toList())
+        pendingInterruption = message.id
         mutableState.value = state.value.copy(paused = true, items = listOf(message) + state.value.items)
         return message.id
     }
@@ -107,7 +127,8 @@ class ConversationInbox {
     fun takeInterruption(id: Uuid): QueuedMessage? {
         val current = state.value
         val head = current.messages.firstOrNull() ?: return null
-        if (!current.paused || head.id != id || head.isEditing) return null
+        if (pendingInterruption != id || !current.paused || head.id != id || head.isEditing) return null
+        pendingInterruption = null
         val rest = current.items.filterNot { it.id == id }
         mutableState.value = current.copy(items = rest, paused = rest.any { it is QueuedMessage })
         return head
@@ -164,39 +185,79 @@ class ConversationInbox {
     @Synchronized
     fun remove(id: Uuid): InboxItem? {
         val removed = state.value.items.find { it.id == id } ?: return null
+        if (pendingInterruption == id) pendingInterruption = null
         mutableState.value = state.value.copy(items = state.value.items.filterNot { it.id == id })
         (removed as? QueuedMessage)?.reply?.complete(null)
         return removed
     }
 
+    // Existing callers still receive a snapshot with a token. Their unbound finish is permitted only for the first legacy edit.
     @Synchronized
-    fun beginEdit(id: Uuid): QueuedMessage? {
+    fun beginEdit(id: Uuid): QueuedMessage? = openEdit(id, legacy = true)
+
+    @Synchronized
+    fun beginEditLease(conversationId: Uuid, id: Uuid): QueuedMessageEdit? =
+        openEdit(id, legacy = false)?.let { QueuedMessageEdit(conversationId, it.id, checkNotNull(it.editToken), it.parts) }
+
+    private fun openEdit(id: Uuid, legacy: Boolean): QueuedMessage? {
         val message = state.value.messages.find { it.id == id && !it.isEditing } ?: return null
+        val token = Uuid.random()
+        val opened = message.copy(isEditing = true, editToken = token)
+        if (!firstEdits.containsKey(id)) firstEdits[id] = token.takeIf { legacy }
         mutableState.value = state.value.copy(
-            items = state.value.items.map { if (it.id == id) message.copy(isEditing = true) else it },
+            items = state.value.items.map { if (it.id == id) opened else it },
         )
-        return message
+        return opened
     }
 
     @Synchronized
-    fun finishEdit(id: Uuid, parts: List<UIMessagePart>? = null): QueuedMessage? {
-        if (parts != null && parts.isEmptyInputMessage()) return null
-        val previous = state.value.messages.find { it.id == id } ?: return null
+    fun finishEdit(
+        edit: QueuedMessageEdit,
+        parts: List<UIMessagePart>? = null,
+        persistReplacement: (List<UIMessagePart>) -> Boolean = { true },
+    ): QueuedMessage? = finishEdit(edit.messageId, edit.token, parts, persistReplacement)
+
+    /** Previous snapshot for any accepted finish (including cancel); null means no mutation. */
+    @Synchronized
+    fun finishEdit(
+        id: Uuid,
+        token: Uuid,
+        parts: List<UIMessagePart>? = null,
+        persistReplacement: (List<UIMessagePart>) -> Boolean = { true },
+    ): QueuedMessage? {
+        val replacement = parts?.toList()
+        if (replacement != null && replacement.isEmptyInputMessage()) return null
+        val previous = state.value.messages.find { it.id == id && it.isEditing && it.editToken == token } ?: return null
+        // Keep the queue blocked until its recovery copy is durable. Another begin/take/remove cannot overtake this edit.
+        if (replacement != null && !persistReplacement(replacement)) return null
         mutableState.value = state.value.copy(
             items = state.value.items.map {
                 if (it.id == id) {
-                    previous.copy(parts = parts?.toList() ?: previous.parts, isEditing = false)
+                    previous.copy(parts = replacement ?: previous.parts, isEditing = false, editToken = null)
                 } else {
                     it
                 }
             },
         )
         // 取消编辑只释放占位，不能清理原附件。
-        return previous.takeIf { parts != null }
+        return previous
     }
 
     @Synchronized
+    internal fun finishLegacyEdit(
+        id: Uuid,
+        parts: List<UIMessagePart>?,
+        persistReplacement: (List<UIMessagePart>) -> Boolean = { true },
+    ): QueuedMessage? = firstEdits[id]?.let { token -> finishEdit(id, token, parts, persistReplacement) }
+
+    /** Unbound callbacks cannot distinguish reopened edits. Only an initial legacy lease is eligible. */
+    @Synchronized
+    fun finishEdit(id: Uuid, parts: List<UIMessagePart>? = null): QueuedMessage? =
+        finishLegacyEdit(id, parts)?.takeIf { parts != null }
+
+    @Synchronized
     fun pause() {
+        pendingInterruption = null
         mutableState.value = state.value.copy(paused = true)
         state.value.messages.forEach { it.reply?.completeExceptionally(MessageQueuePausedException()) }
     }
@@ -209,6 +270,7 @@ class ConversationInbox {
 
     @Synchronized
     fun resume() {
+        pendingInterruption = null
         mutableState.value = state.value.copy(paused = false)
     }
 }

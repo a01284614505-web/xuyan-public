@@ -1,0 +1,35 @@
+<resources>
+    <string name="doc_title">Local document converter · v1</string>
+    <string name="doc_info">Choose one local PDF, DOCX, MD or TXT up to 2 MiB. Extraction is local by default. Optional PDF OCR sends page images only after separate confirmation.</string>
+    <string name="doc_install">Install and enable</string>
+    <string name="doc_enable">Enable</string>
+    <string name="doc_disable">Disable</string>
+    <string name="doc_remove">Uninstall</string>
+    <string name="doc_package">Install from file</string>
+    <string name="doc_bad_package">Select the original v1 .xuyan-plugin.json file.</string>
+    <string name="doc_reading">Reading document…</string>
+    <string name="doc_role">Import role description from file</string>
+    <string name="doc_prompt">Import prompt from file</string>
+    <string name="doc_scan">No extractable PDF text. For scans, select OCR below if available.</string>
+    <string name="doc_invalid">Cannot read this file. Check the format, UTF-8 encoding and limits (2 MiB, 131072 characters). Empty, damaged or encrypted files are unsupported.</string>
+    <string name="doc_preview">Edit extracted text</string>
+    <string name="doc_review">Check for errors and unwanted instructions before saving. Only text is exported. Images and page layout are omitted.</string>
+    <string name="doc_limit">Enter valid text up to 131072 characters.</string>
+    <string name="doc_export">Export a copy</string>
+    <string name="doc_done">Copy saved</string>
+    <string name="doc_failed">Export failed. Choose a new file.</string>
+    <string name="doc_add_role">Append to role description</string>
+    <string name="doc_add_prompt">Append to prompt</string>
+    <string name="doc_replace">Replace draft</string>
+    <string name="doc_confirm_role">Replace the entire role description in this draft? Other fields will stay unchanged.</string>
+    <string name="doc_confirm_prompt">Replace the entire prompt in this draft?</string>
+    <string name="doc_draft">Unsaved prompt draft</string>
+    <string name="doc_local">Local extraction skips scanned content. To recognize all pages instead, select OCR.</string>
+    <string name="doc_ocr">Use OCR for all pages</string>
+    <string name="doc_pages">This PDF has %1$d pages. OCR accepts 1–5 pages only. Split the PDF first.</string>
+    <string name="doc_no_model">No available vision OCR model. In Settings, enable a provider and choose an OCR chat model with image input and text output.</string>
+    <string name="doc_risk">All %1$d page images will be sent individually to %2$s (model %3$s). This may cost money or credits. The provider may process, retain or disclose your data. The app developer does not control or assume responsibility for third-party processing. If concerned, do not upload sensitive documents. Cancellation cannot recall sent pages.</string>
+    <string name="doc_ack">I understand the risks and agree to send these pages for OCR this time.</string>
+    <string name="doc_send">Confirm and send for OCR</string>
+    <string name="doc_ocr_failed">OCR stopped. Check the PDF, model and provider. Each page must render within 2 MiB as JPEG and return readable text. Total limit 131072 characters. Sent pages may incur charges.</string>
+</resources>

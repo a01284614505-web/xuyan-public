@@ -8,6 +8,18 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class CompanionEventPolicyTest {
+    @Test fun delayedNotificationRechecksLocalWindowAndClock() {
+        val before = java.time.Instant.parse("2026-01-10T21:59:59Z").toEpochMilli()
+        val utc = java.time.ZoneId.of("UTC")
+        val config = CompanionOptions(enabled = true, start = 22, end = 8)
+        assertTrue(config.windowOpen(before, before, utc))
+        assertFalse(config.windowOpen(before, before + 1000, utc))
+        assertFalse(config.windowOpen(before, before, java.time.ZoneId.of("Asia/Shanghai")))
+        assertFalse(config.windowOpen(before, before - 1, utc))
+        assertFalse(config.copy(paused = true).windowOpen(before, before, utc))
+        assertTrue(config.windowOpen(before, before + 1000 + 10 * 3_600_000L, utc))
+    }
+
     private fun opts(target: Conversation, now: Long) = CompanionOptions(
         enabled = true, eventDriven = true, share = true,
         dedicatedConversationId = target.id.toString(), dedicatedAssistantId = target.assistantId.toString(),
@@ -57,6 +69,20 @@ class CompanionEventPolicyTest {
         val seen = seenAfter(emptyList(), listOf(newer), now + 1)
         assertTrue(mergePendingEvents(emptyList(), seen, listOf(newer), now + 2).isEmpty())
         assertTrue(mergePendingEvents(listOf(e), emptyList(), emptyList(), now + EVENT_TTL + 1).isEmpty())
+    }
+
+    @Test fun recoveredDigestCannotReplayAfterClockRollbackAndAnotherDelivery() {
+        val now = 1800000000000L
+        val original = CompanionEvent("old", "source", "message", "hash", now)
+        val receipts = seenAfter(emptyList(), listOf(original), now)
+        val earlier = now - 60000
+        val recovered = original.copy(observed = earlier)
+        val fresh = CompanionEvent("fresh", "source", "other", "new", earlier)
+        val pending = mergePendingEvents(emptyList(), receipts, listOf(recovered, fresh), earlier)
+        assertEquals(listOf(fresh), pending)
+        val restarted = seenAfter(receipts, pending, earlier)
+        assertTrue(mergePendingEvents(emptyList(), restarted, listOf(original, fresh), now).isEmpty())
+        assertTrue(seenAfter(restarted, emptyList(), now + EVENT_TTL + 1).isEmpty())
     }
 
     @Test fun eventCooldownDoesNotUseLegacyDailyContactLimit() {

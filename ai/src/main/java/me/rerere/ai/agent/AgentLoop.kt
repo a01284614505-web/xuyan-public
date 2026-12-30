@@ -1,6 +1,9 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -54,6 +57,9 @@ internal class AgentLoop(
             val current = message
             var toolsExecuted = false
             if (current != null && current.getTools().any { !it.isExecuted }) {
+                // Approval and result writes are keyed by call ID across the whole message.
+                val calls = current.parts.filterIsInstance<UIMessagePart.Tool>()
+                checkToolIdentities(calls.map { it.toolCallId }, calls.filterNot { it.isExecuted }.map { it.toolCallId })
                 val pending = requestApprovals(current)
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
                 executeTools()
@@ -98,10 +104,16 @@ internal class AgentLoop(
             parts = emptyList(),
             modelId = params.model.id,
         )).let { if (params.persistentReasoning) it.copy(isPersistentReasoningRun = true) else it }
+        // Progress is local UI state; parent model receives only the final tool output, never snapshots or live-control IDs.
+        val providerMessages = step.messages.map { message ->
+            if (message.getTools().none { it.clientProgress != null }) message else message.copy(parts = message.parts.map {
+                if (it is UIMessagePart.Tool && it.clientProgress != null) it.copy(clientProgress = null) else it
+            })
+        }
         suspend fun generateOnce(): UIMessage = if (request.stream) {
-            stream(step.messages, params, base)
+            stream(providerMessages, params, base)
         } else {
-            generate(step.messages, params, base)
+            generate(providerMessages, params, base)
         }
         var generated = generateOnce()
         // 仅在本步确实返回思考、却没有正文或工具调用时尝试一次；不要重试其他空响应。
@@ -137,6 +149,7 @@ internal class AgentLoop(
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
+        val previousToolIds = base.getTools().mapTo(hashSetOf()) { it.toolCallId }
         val stepStart = base.copy(usage = null, generationTimeMs = null)
         return try {
             withRetry(if (params.persistentReasoning) RetryPolicy.NONE else request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
@@ -149,6 +162,17 @@ internal class AgentLoop(
                 request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                     try {
                         val elapsed = requestMark.elapsedNow()
+                        // The handler searches the entire assistant message by ID. Protect prior
+                        // steps before emitting a preview, even for a delta without a start.
+                        val callId = when (chunk) {
+                            is StreamChunk.ToolCallStart -> chunk.id
+                            is StreamChunk.ToolCallDelta -> chunk.id
+                            is StreamChunk.ToolCallOutput -> chunk.id
+                            else -> null
+                        }
+                        check(callId == null || callId !in previousToolIds) {
+                            "Tool call ID reused across model steps. Previous tool results were preserved."
+                        }
                         metrics.observe(chunk, elapsed)
                         attempt = handler.handle(listOf(attempt), chunk).single()
                         check(!params.persistentReasoning || attempt.parts.drop(base.parts.size).none { it is UIMessagePart.Tool }) {
@@ -206,7 +230,10 @@ internal class AgentLoop(
         for (tool in tools) {
             // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
             val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
-            if (runs) updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+            if (runs && tool.startedAt == null) {
+                updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+            }
+            currentCoroutineContext().ensureActive()
             val output = execute(tool)
             updateTool(tool.toolCallId) {
                 it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
@@ -239,13 +266,32 @@ internal class AgentLoop(
     private suspend fun runTool(tool: UIMessagePart.Tool): List<UIMessagePart> = try {
         val definition = findTool(tool.toolName) ?: error("Tool ${tool.toolName} not found")
         val args = runCatching { json.parseToJsonElement(tool.input.ifBlank { "{}" }) }
-            .getOrElse { error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}") }
-        definition.execute(args).ifEmpty { listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT)) }
+            .getOrElse { error("Invalid tool arguments JSON for ${tool.toolName}") }
+        val progressExecutor = definition.executeWithProgress
+        // Only progress-aware executors have an interruption/recovery protocol.
+        if (tool.startedAt != null && progressExecutor == null) {
+            error("Previous execution interrupted. Outcome unknown. Verify before retrying.")
+        }
+        val output = if (progressExecutor == null) definition.execute(args) else progressExecutor(
+            args,
+            me.rerere.ai.core.ToolProgressContext(
+                messageId = checkNotNull(message).id.toString(),
+                callId = tool.toolCallId,
+                interrupted = tool.startedAt != null,
+                previous = tool.clientProgress,
+                report = { progress -> updateTool(tool.toolCallId) { it.copy(clientProgress = progress) } },
+            ),
+        )
+        output.ifEmpty { listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT)) }
+    } catch (e: TimeoutCancellationException) {
+        // An enclosing timeout/Stop still cancels the run. A tool-local timeout ends this call.
+        currentCoroutineContext().ensureActive()
+        errorOutput("Tool timed out. Outcome unknown. Verify before retrying.")
     } catch (e: CancellationException) {
         // 取消必须向上传播，否则停止生成会被误报为工具执行错误
         throw e
     } catch (e: Throwable) {
-        errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}")
+        errorOutput(toolFailureSummary(e))
     }
 
     private fun findTool(name: String) = request.tools.find { it.name == name }
@@ -285,8 +331,8 @@ private fun errorOutput(error: String): List<UIMessagePart> =
 private fun UIMessage.withStepStats(stepBase: UIMessage, stepTime: Duration): UIMessage = copy(
     usage = stepBase.usage.sum(usage),
     generationTimeMs = (stepBase.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
-    // 上下文占用只看最后一次请求，usage 是多步累计值；本步没返回 usage 时沿用之前步骤的
-    lastUsage = usage ?: stepBase.lastUsage,
+    // 上下文占用只看最后一次请求，usage 是多步累计值；本步未返回时上下文未知
+    lastUsage = usage,
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
 

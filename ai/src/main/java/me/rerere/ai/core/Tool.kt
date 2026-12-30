@@ -15,7 +15,18 @@ data class Tool(
     val parameters: () -> InputSchema? = { null },
     val systemPrompt: (model: Model, messages: List<UIMessage>) -> String = { _, _ -> "" },
     val needsApproval: (JsonElement) -> Boolean = { false },
+    @kotlinx.serialization.Transient
+    val executeWithProgress: (suspend (JsonElement, ToolProgressContext) -> List<UIMessagePart>)? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
+)
+
+/** Client-only progress, scoped to the exact persisted assistant message/call. */
+data class ToolProgressContext(
+    val messageId: String,
+    val callId: String,
+    val interrupted: Boolean,
+    val previous: String?,
+    val report: suspend (String) -> Unit,
 )
 
 @Serializable

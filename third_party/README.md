@@ -33,3 +33,15 @@ SQLite amalgamation 的 [上游版权说明](https://sqlite.org/copyright.html) 
 204 的四个原始应用音效保留原样；续演维护者报告它们是 AI 合成音效。尚未取得上游独立的制作/授权声明，本项目不把维护者的说明表述成独立核实过的权属证明，不保证音效及其他独立资产具有 AGPL 以外的额外授权。任何权利主张可通过项目公开 Issue 或保密渠道反馈（不要提交聊天记录或密钥）。未来更换标识或资源时应重新构建并使用不同版本，而不是以新源码冒充原始 204 二进制。
 
 All upstream and third-party rights, copyright notices and licenses remain in force. Build 204 retains its original app assets: the maintainer reports that the four existing short application effects are AI-synthesized; their independent provenance has not been verified. This is not a certification of independent rights. Upstream logos and product names are used only to identify the historical derivative; they do not imply endorsement. If an asset is subsequently replaced, release the changed runtime separately, never misrepresent the original binary as built from modified runtime inputs.
+
+
+## 4.0 Beta 新增 Tavern 库
+
+| 组件 | 许可证文本 | 固定发行源 |
+|---|---|---|
+| jQuery 3.7.1 | [MIT](../app/src/main/assets/tavern-browser/jquery-3.7.1.LICENSE.txt) | [npm](https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz) |
+| Vue 3.5.13 | [MIT](../app/src/main/assets/tavern-browser/vue-3.5.13.LICENSE.txt) | [npm](https://registry.npmjs.org/vue/-/vue-3.5.13.tgz) |
+| Lodash 4.17.21 | [MIT](../app/src/main/resources/tavern/lodash-4.17.21.LICENSE.txt) | [npm](https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz) |
+| Zod 4.1.11 | [MIT](../app/src/main/resources/tavern/zod-4.1.11-LICENSE.txt) | [npm](https://registry.npmjs.org/zod/-/zod-4.1.11.tgz) |
+
+BetterText 等 Maven 依赖准确版本及库源码见 [对应源码](CORRESPONDING-SOURCE-207.md)。

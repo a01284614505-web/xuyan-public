@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemorySource
 import me.rerere.rikkahub.data.model.MemoryStyleContext
 import me.rerere.rikkahub.data.model.MemoryTier
@@ -180,7 +181,13 @@ class MemoryGraphRepository(
         val sources = memoryRepository.getFiles(memoryId).flatMap { file ->
             file.sources + file.metadataOrNull?.entries.orEmpty().map { it.source }
         }.distinct().sortedBy { it.reference }
-        val states = sources.map { source -> source.reference + ":" + sourceText(settings, memoryId, source, policy.legacyAfter, policy.blocked)?.let(::memoryEvidenceHash) }
+        // Scope the lookup to this transaction. Later revisions must see edits and revocations.
+        val lookup = lastSourceLookup<Uuid, Conversation> { conversations.getConversationById(it) }
+        val states = sources.map { source ->
+            source.reference + ":" + sourceText(
+                settings, memoryId, source, policy.legacyAfter, policy.blocked, lookup
+            )?.let(::memoryEvidenceHash)
+        }
         memoryEvidenceHash(rows.toString() + states + settings.assistants.map { "${it.id}:${it.enableMemory}:${it.memoryId}" })
     }
 
@@ -385,10 +392,11 @@ class MemoryGraphRepository(
         source: MemorySource,
         cutoff: Long,
         blocked: Set<MemorySource>,
+        lookup: suspend (Uuid) -> Conversation? = { conversations.getConversationById(it) },
     ): String? {
         if (source in blocked) return null
         val id = runCatching { Uuid.parse(source.conversationId) }.getOrNull() ?: return null
-        val conversation = conversations.getConversationById(id) ?: return null
+        val conversation = lookup(id) ?: return null
         if (conversation.isolatedStory) return null
         if (!settings.assistants.any {
                 it.id == conversation.assistantId && it.enableMemory && it.memoryId == memoryId

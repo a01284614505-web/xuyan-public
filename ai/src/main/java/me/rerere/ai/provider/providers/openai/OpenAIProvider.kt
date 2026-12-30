@@ -19,6 +19,11 @@ import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.EmbeddingGenerationResult
 import me.rerere.ai.provider.ImageEditParams
 import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.imageEndpoint
+import me.rerere.ai.provider.imageGenerationBody
+import me.rerere.ai.provider.imageResponseUrl
+import me.rerere.ai.provider.supportsImageSize
+import me.rerere.ai.provider.editsViaImageGenerations
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderQuota
@@ -193,28 +198,10 @@ class OpenAIProvider(
 
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
 
-        val requestBody = json.encodeToString(
-            buildJsonObject {
-                put("model", params.model.modelId)
-                put("prompt", params.prompt)
-                put("n", params.numOfImages)
-
-                // 只匹配 x.ai 本身及其子域名，避免 "xxx-max.ai" 之类的中转域名被误判
-                val host = providerSetting.baseUrl.toHttpUrlOrNull()?.host?.lowercase()
-                val isGrok = host == "x.ai" || host?.endsWith(".x.ai") == true ||
-                    params.model.modelId.contains("grok", ignoreCase = true)
-
-                if (params.size.isNotBlank() && !params.size.equals("auto", ignoreCase = true) && !isGrok) {
-                    put("size", params.size)
-                }
-            }
-                .mergeCustomBody(params.customBody)
-        )
-
-        logRequestBody(TAG, "generateImage") { requestBody.toString() }
+        val requestBody = json.encodeToString(providerSetting.imageGenerationBody(params))
 
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/generations")
+            .url(providerSetting.imageEndpoint())
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .addHeader("Content-Type", "application/json")
@@ -223,11 +210,12 @@ class OpenAIProvider(
             .build()
 
         val items = withContext(Dispatchers.IO) {
-            val response = client.newCall(request).await()
-            if (!response.isSuccessful) {
-                error("Failed to generate image: ${response.code} ${response.body?.string()}")
+            client.newCall(request).await().use { response ->
+                if (!response.isSuccessful) error("Failed to generate image: ${response.code}")
+                val source = response.body.source()
+                require(!source.request(64L * 1024 * 1024 + 1)) { "Image response exceeds safe size" }
+                parseImageResponse(source.readUtf8(), providerSetting.imageEndpoint())
             }
-            parseImageResponse(response.body.string())
         }
 
         items.forEach { emit(it) }
@@ -247,7 +235,7 @@ class OpenAIProvider(
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
 
         // OpenRouter 没有 /images/edits，参考图通过图像生成接口的 input_references 传入
-        if (providerSetting.baseUrl.toHttpUrlOrNull()?.host?.lowercase() == "openrouter.ai") {
+        if (providerSetting.editsViaImageGenerations(params.model)) {
             editImageWithInputReferences(providerSetting, params, key).forEach { emit(it) }
             return@flow
         }
@@ -257,7 +245,7 @@ class OpenAIProvider(
             .addFormDataPart("model", params.model.modelId)
             .addFormDataPart("prompt", params.prompt)
             .addFormDataPart("n", params.numOfImages.toString())
-        if (params.size.isNotBlank()) {
+        if (providerSetting.supportsImageSize(params.model) && params.size.isNotBlank() && !params.size.equals("auto", true)) {
             bodyBuilder.addFormDataPart("size", params.size)
         }
 
@@ -277,7 +265,9 @@ class OpenAIProvider(
             )
         }
 
-        params.customBody.forEach { customBody ->
+        require(params.numOfImages in 1..4)
+        require(params.customBody.none { it.key.lowercase() in setOf("model", "prompt", "n", "image", "image[]") })
+        params.customBody.filterNot { it.key == "size" && (!providerSetting.supportsImageSize(params.model) || !params.size.equals("auto", true)) }.forEach { customBody ->
             val value = when (val element = customBody.value) {
                 is JsonPrimitive -> element.contentOrNull ?: element.toString()
                 else -> element.toString()
@@ -286,7 +276,7 @@ class OpenAIProvider(
         }
 
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/edits")
+            .url(providerSetting.imageEndpoint(edit = true))
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .post(bodyBuilder.build())
@@ -294,11 +284,12 @@ class OpenAIProvider(
             .build()
 
         val items = withContext(Dispatchers.IO) {
-            val response = client.newCall(request).await()
-            if (!response.isSuccessful) {
-                error("Failed to edit image: ${response.code} ${response.body?.string()}")
+            client.newCall(request).await().use { response ->
+                if (!response.isSuccessful) error("Failed to edit image: ${response.code}")
+                val source = response.body.source()
+                require(!source.request(64L * 1024 * 1024 + 1)) { "Image response exceeds safe size" }
+                parseImageResponse(source.readUtf8(), providerSetting.imageEndpoint(edit = true))
             }
-            parseImageResponse(response.body.string())
         }
 
         items.forEach { emit(it) }
@@ -310,14 +301,14 @@ class OpenAIProvider(
         params: ImageEditParams,
         key: String,
     ): List<ImageGenerationItem> = withContext(Dispatchers.IO) {
+        require(params.customBody.none { it.key.lowercase() in setOf("input_references", "image", "image[]") })
+        val base = providerSetting.imageGenerationBody(ImageGenerationParams(
+            model = params.model, prompt = params.prompt, numOfImages = params.numOfImages,
+            size = params.size, customHeaders = params.customHeaders, customBody = params.customBody
+        ))
         val requestBody = json.encodeToString(
             buildJsonObject {
-                put("model", params.model.modelId)
-                put("prompt", params.prompt)
-                put("n", params.numOfImages)
-                if (params.size.isNotBlank() && !params.size.equals("auto", ignoreCase = true)) {
-                    put("size", params.size)
-                }
+                base.forEach { (key, value) -> put(key, value) }
                 putJsonArray("input_references") {
                     params.images.forEach { path ->
                         val imageFile = File(path)
@@ -336,11 +327,10 @@ class OpenAIProvider(
                     }
                 }
             }
-                .mergeCustomBody(params.customBody)
         )
 
         val request = Request.Builder()
-            .url("${providerSetting.baseUrl}/images/generations")
+            .url(providerSetting.imageEndpoint())
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Authorization", "Bearer $key")
             .addHeader("Content-Type", "application/json")
@@ -348,21 +338,24 @@ class OpenAIProvider(
             .configureReferHeaders(providerSetting.baseUrl)
             .build()
 
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            error("Failed to edit image: ${response.code} ${response.body?.string()}")
+        client.newCall(request).await().use { response ->
+            if (!response.isSuccessful) error("Failed to edit image: ${response.code}")
+            val source = response.body.source()
+            require(!source.request(64L * 1024 * 1024 + 1)) { "Image response exceeds safe size" }
+            parseImageResponse(source.readUtf8(), providerSetting.imageEndpoint())
         }
-        parseImageResponse(response.body.string())
     }
 
-    private suspend fun parseImageResponse(bodyStr: String): List<ImageGenerationItem> {
+    private suspend fun parseImageResponse(bodyStr: String, origin: okhttp3.HttpUrl): List<ImageGenerationItem> {
         val body = json.parseToJsonElement(bodyStr).jsonObject
         val defaultFormat = body["output_format"]?.jsonPrimitive?.contentOrNull ?: "png"
         val data = body["data"]?.jsonArray ?: error("No data in image response")
+        require(data.size in 1..4) { "Unexpected image result count" }
         return data.map { element ->
             val obj = element.jsonObject
             val b64Json = obj["b64_json"]?.jsonPrimitive?.contentOrNull
             if (b64Json != null) {
+                require(b64Json.isNotBlank() && b64Json.length <= 48 * 1024 * 1024) { "Image result exceeds safe size" }
                 val outputFormat = obj["output_format"]?.jsonPrimitive?.contentOrNull ?: defaultFormat
                 ImageGenerationItem(
                     data = b64Json,
@@ -371,31 +364,55 @@ class OpenAIProvider(
             } else {
                 val url = obj["url"]?.jsonPrimitive?.contentOrNull
                     ?: error("No b64_json or url in image response")
-                downloadImageAsBase64(url)
+                downloadImageAsBase64(url, origin)
             }
         }
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    private suspend fun downloadImageAsBase64(url: String): ImageGenerationItem {
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-
-        val response = client.newCall(request).await()
-        if (!response.isSuccessful) {
-            error("Failed to download generated image: ${response.code} ${response.body.string()}")
+    private suspend fun downloadImageAsBase64(raw: String, origin: okhttp3.HttpUrl): ImageGenerationItem {
+        var url = imageResponseUrl(raw, origin)
+        repeat(4) { hop ->
+            val sameOrigin = url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+            // Same-origin user-configured local relays may serve their own images. Other
+            // hosts need HTTPS; never attach provider auth or a cookie to a returned URL.
+            val safeClient = client.newBuilder()
+                .followRedirects(false).followSslRedirects(false)
+                .authenticator(okhttp3.Authenticator.NONE)
+                .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+                .dns(okhttp3.Dns { host ->
+                    val addresses = client.dns.lookup(host)
+                    if (!sameOrigin) require(addresses.all { a ->
+                        !a.isAnyLocalAddress && !a.isLoopbackAddress && !a.isLinkLocalAddress &&
+                            !a.isSiteLocalAddress && !a.isMulticastAddress &&
+                            !(a.address.size == 16 && (a.address[0].toInt() and 0xfe) == 0xfc) &&
+                            !(a.address.size == 4 && a.address[0].toInt() == 100 &&
+                                (a.address[1].toInt() and 0xff) in 64..127)
+                    }) { "External image URL resolves to a private address" }
+                    addresses
+                }).build()
+            val request = Request.Builder().url(url).get().build()
+            val response = safeClient.newCall(request).await()
+            response.use {
+                if (response.code in setOf(301, 302, 303, 307, 308)) {
+                    require(hop < 3) { "Too many image redirects" }
+                    val location = response.header("Location") ?: error("Missing image redirect")
+                    val next = url.resolve(location) ?: error("Invalid image redirect")
+                    url = imageResponseUrl(next.toString(), origin)
+                } else {
+                    if (!response.isSuccessful) error("Failed to download generated image: ${response.code}")
+                    val body = response.body
+                    val source = body.source()
+                    require(!source.request(36L * 1024 * 1024 + 1)) { "Downloaded image exceeds safe size" }
+                    val mimeType = body.contentType()?.toString() ?: "image/png"
+                    require(mimeType.substringBefore(';').lowercase() in setOf("image/png", "image/jpeg", "image/webp", "image/gif", "application/octet-stream")) {
+                        "Image URL returned a non-image response"
+                    }
+                    return ImageGenerationItem(data = Base64.encode(source.readByteArray()), mimeType = mimeType)
+                }
+            }
         }
-
-        val body = response.body
-        val mimeType = body.contentType()?.toString() ?: "image/png"
-        val base64 = Base64.encode(body.bytes())
-
-        return ImageGenerationItem(
-            data = base64,
-            mimeType = mimeType
-        )
+        error("Too many image redirects")
     }
 
     private fun File.imageMediaType(): String = when (extension.lowercase()) {

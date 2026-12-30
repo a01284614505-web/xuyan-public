@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_image_generations_path">生图接口路径</string>
+    <string name="provider_image_edits_path">图片编辑接口路径</string>
+    <string name="provider_image_size_supported">发送图片尺寸参数</string>
+    <string name="provider_image_edit_via_generations">使用生图接口的参考图编辑</string>
+</resources>

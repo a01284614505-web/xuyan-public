@@ -55,8 +55,12 @@ class LocalBackgroundWorker(context: Context, params: WorkerParameters) : Corout
         val settings = koin.get<SettingsStore>().awaitLoaded()
         val model = settings.findModelById(task.modelId?.let(Uuid::parse))
             ?: error("模型不可用")
-        val provider = model.findProvider(settings.providers) ?: error("服务不可用")
+        val provider = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: error("服务不可用")
         check(BackgroundTasks.get(applicationContext).canExecute(task.id)) { "授权或会话不可用" }
+        val current = koin.get<SettingsStore>().settingsFlow.value
+        check(current.findModelById(model.id) == model && model.findProvider(current.providers) == provider) {
+            "模型或服务配置已变更"
+        }
         val result = koin.get<ProviderManager>().getProviderByType(provider).generateText(
             providerSetting = provider,
             messages = listOf(

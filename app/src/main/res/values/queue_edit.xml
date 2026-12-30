@@ -1,0 +1,3 @@
+<resources>
+    <string name="queue_edit_save_failed">Could not save this queued edit. Nothing changed; retry or cancel.</string>
+</resources>

@@ -1,0 +1,36 @@
+<resources>
+    <string name="subagents_title">子代理</string>
+    <string name="subagents_enable">啟用子代理</string>
+    <string name="subagents_description">在支援工具的一般對話中，經確認後向多個獨立助手派發任務。成員使用各自模型，不繼承私聊歷史或工具。</string>
+    <string name="subagents_concurrency">全域並行策略</string>
+    <string name="subagents_auto">自動</string>
+    <string name="subagents_custom">自訂</string>
+    <string name="subagents_unlimited">不限</string>
+    <string name="subagents_auto_hint">自動建議 %1$d 個並行請求。自訂和不限不受該建議約束；供應商限流仍適用。降低並行時進行中的請求繼續，調高時放行等待項。</string>
+    <string name="subagents_custom_count">自訂並行數（1 為串行）</string>
+    <string name="subagents_task_count">每次確認任務數</string>
+    <string name="subagents_timeout">單項逾時（秒）</string>
+    <string name="subagents_input_limit">每項輸入上下文（字元）</string>
+    <string name="subagents_result_limit">每項結果保留（字元）</string>
+    <string name="subagents_approval_hint">僅確認你希望傳送給已設定供應商的任務。停止主任務會取消全部；失敗/中斷的任務需要重新確認新批次。</string>
+    <string name="subagents_queued">排隊</string>
+    <string name="subagents_running">執行中</string>
+    <string name="subagents_succeeded">已完成</string>
+    <string name="subagents_failed">失敗</string>
+    <string name="subagents_skipped">已跳過</string>
+    <string name="subagents_interrupted">已中斷</string>
+    <string name="subagents_cancelled">已取消</string>
+    <string name="subagents_cancel_task">取消此任務</string>
+    <string name="subagents_members">助手成員</string>
+    <string name="subagents_members_hint">選定現有助手後，主助手可在確認的任務中呼叫它們。各成員使用自己的模型和角色設定，不讀取私聊歷史或繼承工具。裝置時間可單獨授權。</string>
+    <string name="subagents_member_count">助手成員（%1$d）</string>
+    <string name="subagents_member_unavailable">成員無法使用或設定已變更</string>
+    <string name="subagents_clock_permission">僅允許讀取裝置時間</string>
+    <string name="subagents_limits">並行與限制</string>
+    <string name="subagents_parent_member">目前助手</string>
+    <string name="subagents_retry_hint">若要恢復，請讓主助手僅重新派發這些任務，並重新確認：%1$s</string>
+    <string name="subagents_batch_count">團隊 · %1$d 項任務</string>
+    <string name="subagents_progress_count">團隊 · 完成 %1$d/%2$d</string>
+    <string name="subagents_copy_retry">複製恢復請求</string>
+    <string name="subagents_retry_prompt">從派發批次 %2$s 中僅重新執行失敗或中斷任務 %1$s，沿用已有成功結果作為上下文，並向我確認新批次。</string>
+</resources>

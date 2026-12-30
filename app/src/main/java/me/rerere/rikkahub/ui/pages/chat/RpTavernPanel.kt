@@ -17,17 +17,21 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.*
 import me.rerere.rikkahub.data.rp.*
 import me.rerere.rikkahub.data.rp.tavern.TavernExtensionImporter
+import me.rerere.rikkahub.ui.pages.extensions.rememberTavernHelperEnabled
 
 /** Native manager for the current conversation. It does not execute previews or downloads. */
 @Composable
 internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tavernEnabled = rememberTavernHelperEnabled()
     val ext by rememberUpdatedState(config.extensions)
+    val latest by rememberUpdatedState(config)
     val apply by rememberUpdatedState(update)
     var expanded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<List<RpTavernScript>?>(null) }
+    var pendingBefore by remember { mutableStateOf<RpConfig?>(null) }
     var report by remember { mutableStateOf("") }
     var enabling by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<String?>(null) }
@@ -36,13 +40,22 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
     fun inspect(load: suspend () -> RpTavernImporter.Result) {
         if (loading) return
         loading = true
+        val before = config
         pending = null
+        pendingBefore = null
+        report = ""
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { load() }
-                // Validate against the existing registry, again before applying.
+                // Validate against the exact draft seen at selection, again before applying.
+                if (latest != before) {
+                    report = "草稿已改变，请重新选择脚本"
+                    return@launch
+                }
                 RpTavernImporter.append(ext.tavernScripts, result.scripts)
+                require(result.scripts.isNotEmpty()) { "没有脚本可导入" }
                 pending = result.scripts
+                pendingBefore = before
                 report = buildString {
                     appendLine("将导入 ${result.scripts.size} 个脚本，全部默认禁用，不会执行。")
                     result.scripts.forEach {
@@ -55,8 +68,8 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
                 throw cancelled
             } catch (unsupported: UnsupportedTavernExtension) {
                 report = "此扩展暂不支持：" + unsupported.message.orEmpty().take(1000)
-            } catch (_: Exception) {
-                report = "无法导入。请检查导出格式及大小限制（每个源码不超过 64 KiB，最多 32 个脚本）。"
+            } catch (e: Exception) {
+                report = e.message?.take(1200) ?: "无法导入。请检查导出格式及大小限制（每个源码不超过 64 KiB，最多 32 个脚本）。"
             } finally {
                 loading = false
             }
@@ -75,7 +88,11 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
                     RpCardImporter.readBounded(it, budget)
                 } ?: error("文件不可读")
                 budget -= bytes.size
-                val result = RpTavernImporter.parse(bytes.decodeToString(throwOnInvalidSequence = true))
+                val input = RpImportPreflight.parse(bytes.decodeToString(throwOnInvalidSequence = true),
+                    RpTavernImporter.MAX_PACKAGE_BYTES, maxDepth = 48)
+                val (selected, preflight) = RpImportPreflight.scripts(input)
+                val result = RpTavernImporter.parse(selected)
+                warnings += preflight.describe()
                 all += result.scripts
                 warnings += result.warnings
             }
@@ -112,20 +129,30 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
             Text(if (expanded) "收起 RP 插件与脚本" else "RP 插件与脚本 · ${ext.tavernScripts.size} 个")
         }
         if (expanded) {
+            if (!tavernEnabled) Text("酒馆助手已全局停用。现有脚本、启用选择和状态仍保留；可在插件页面重新开启。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
             Text("仅此 RP 对话，导入与运行分离。仅支持续演内置的安全脚本接口；需要 DOM、网络、文件、远程依赖或未适配接口的扩展不能完整运行。", style = MaterialTheme.typography.bodySmall)
             TextButton(enabled = !loading, onClick = {
-                scriptsPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                scriptsPicker.launch(arrayOf("*/*"))
             }) { Text("导入酒馆助手脚本 JSON") }
             TextButton(enabled = !loading, onClick = {
                 extensionPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "application/javascript", "text/javascript", "text/plain", "application/json"))
             }) { Text("检查并导入 SillyTavern 扩展（ZIP/JS/manifest）") }
             config.card?.let { card ->
-                TextButton(enabled = !loading, onClick = { inspect { RpTavernImporter.parse(card.source) } }) {
+                TextButton(enabled = !loading, onClick = { inspect {
+                    val (selected, preflight) = RpImportPreflight.scripts(card.source, preferAttachment = true)
+                    val result = RpTavernImporter.parse(selected)
+                    result.copy(warnings = listOf(preflight.describe()) + result.warnings)
+                } }) {
                     Text("从当前角色卡读取脚本")
                 }
             }
             config.preset?.let { preset ->
-                TextButton(enabled = !loading, onClick = { inspect { RpTavernImporter.parse(preset.source) } }) {
+                TextButton(enabled = !loading, onClick = { inspect {
+                    val (selected, preflight) = RpImportPreflight.scripts(preset.source, preferAttachment = true)
+                    val result = RpTavernImporter.parse(selected)
+                    result.copy(warnings = listOf(preflight.describe()) + result.warnings)
+                } }) {
                     Text("从当前预设读取脚本")
                 }
             }
@@ -171,23 +198,29 @@ internal fun RpTavernPanel(config: RpConfig, update: (RpExtensions) -> Unit) {
     }
 
     if (report.isNotBlank()) AlertDialog(
-        onDismissRequest = { report = ""; pending = null },
+        onDismissRequest = { report = ""; pending = null; pendingBefore = null },
         title = { Text("脚本导入检查") },
         text = { Text(report, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
-            if (pending != null) TextButton(onClick = {
-                try {
-                    val next = RpTavernImporter.append(ext.tavernScripts, checkNotNull(pending))
-                    apply(ext.copy(tavernScripts = next))
-                    pending = null
-                    report = ""
-                } catch (_: IllegalArgumentException) {
-                    pending = null
-                    report = "此会话脚本数量或总大小超出上限。现有脚本未修改。"
-                }
-            }) { Text("导入为禁用状态") }
+            pending?.let { incoming ->
+                TextButton(onClick = {
+                    if (pending === incoming) {
+                        pending = null
+                        try {
+                            if (latest != pendingBefore) report = "草稿已改变，请重新选择脚本"
+                            else {
+                                val next = RpTavernImporter.append(ext.tavernScripts, incoming)
+                                apply(ext.copy(tavernScripts = next))
+                                report = ""
+                            }
+                        } catch (_: IllegalArgumentException) {
+                            report = "此会话脚本数量或总大小超出上限。现有脚本未修改。"
+                        } finally { pendingBefore = null }
+                    }
+                }) { Text("导入为禁用状态") }
+            }
         },
-        dismissButton = { TextButton(onClick = { report = ""; pending = null }) { Text("关闭") } },
+        dismissButton = { TextButton(onClick = { report = ""; pending = null; pendingBefore = null }) { Text("关闭") } },
     )
 
     ext.tavernScripts.firstOrNull { it.id == enabling }?.let { script ->
@@ -256,6 +289,7 @@ private fun RpMvuPanel(options: RpMvuOptions, update: (RpMvuOptions) -> Unit) {
         Switch(checked = options.enabled, onCheckedChange = { update(options.copy(enabled = it)) })
     }
     if (options.enabled) {
+        StoryRuleEditor(options, update)
         Text(if (options.initialValues == null) "初始变量：从 [InitVar] 世界书或开场 JSON 读取"
             else "初始变量：手动 JSON", style = MaterialTheme.typography.bodySmall)
         Row {

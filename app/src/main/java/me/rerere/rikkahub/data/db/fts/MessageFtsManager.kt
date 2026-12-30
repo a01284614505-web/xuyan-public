@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.db.fts
 
-import android.util.Log
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +9,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import java.time.Instant
 
 data class MessageSearchResult(
@@ -25,8 +26,6 @@ enum class MessageSearchSort(val orderBy: String) {
     NEWEST_FIRST("conversation.update_at DESC, message_fts.rank"),
     OLDEST_FIRST("conversation.update_at ASC, message_fts.rank"),
 }
-
-private const val TAG = "MessageFtsManager"
 
 /**
  * 建立消息索引用到的表，每次打开数据库时调用。
@@ -132,6 +131,29 @@ class MessageFtsManager(private val database: AppDatabase) {
         db.execSQL("DELETE FROM message_fts_rowid")
     }
 
+    // Called only in the same Room write transaction as the full refill.
+    internal fun resetIfOnlyIndexCorrupt(): Boolean {
+        val problems = db.query("PRAGMA integrity_check").use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+        if (problems == listOf("ok")) {
+            // Older SQLite builds do not check virtual tables. Require independent
+            // evidence from FTS itself, since search also reads conversationentity.
+            try {
+                db.execSQL("INSERT INTO message_fts(message_fts) VALUES('integrity-check')")
+                return false
+            } catch (_: SQLiteDatabaseCorruptException) {
+                // Only the FTS probe failed.
+            }
+        } else if (problems != listOf("malformed inverted index for FTS5 table main.message_fts")) {
+            return false
+        }
+        db.execSQL("DROP TABLE message_fts")
+        db.execSQL("DROP TABLE IF EXISTS message_fts_rowid")
+        createMessageFtsTables(db)
+        return true
+    }
+
     suspend fun search(
         keyword: String,
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
@@ -161,7 +183,6 @@ class MessageFtsManager(private val database: AppDatabase) {
             """.trimIndent(),
             arrayOf(matchQuery, *assistantIds.orEmpty().toTypedArray())
         )
-        Log.i(TAG, "search: $keyword")
         cursor.use {
             while (it.moveToNext()) {
                 results.add(
@@ -220,3 +241,5 @@ private fun UIMessage.extractFtsText(): String =
     parts.filterIsInstance<UIMessagePart.Text>()
         .joinToString("\n") { it.text }
         .take(10_000)
+        // 落单的代理字符会被 SQLite 和下一个字符拼在一起，存进去的内容和这里算出来的永远对不上
+        .replaceLoneSurrogates()

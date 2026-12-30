@@ -1,3 +1,5 @@
+> **源码快照：续演 4.0 Beta 1 (207) · 历史测试版**。本树是历史测试包的对应源，非稳定版。查看 [版本说明](docs/release-notes/4.0.0-207.md)、[本包校验与重建](third_party/CORRESPONDING-SOURCE-207.md)；其下原公开说明为历史背景。
+
 <div align="center">
 
 # 续演 · Xuyan RP Play

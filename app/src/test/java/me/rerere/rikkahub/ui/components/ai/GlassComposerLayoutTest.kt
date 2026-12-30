@@ -27,12 +27,12 @@ class GlassComposerLayoutTest {
         assertEquals(GlassComposerLayout(true, false, true), layout(voice = true))
     }
 
-    @Test fun mp3AndEditingUseTwoRowFallbackWithoutLosingButtons() {
-        assertFalse(layout(width = 240f).compact)
-        assertFalse(layout(width = 280f, loading = true).compact)
-        assertFalse(layout(editing = true, draft = true).compact)
+    @Test fun narrowAndEditingUseSpaciousPaddingWithoutLosingButtons() {
+        assertFalse(layout(width = 240f).densePadding)
+        assertFalse(layout(width = 280f, loading = true).densePadding)
+        assertFalse(layout(editing = true, draft = true).densePadding)
         assertTrue(layout(editing = true, draft = true).showSend)
-        assertTrue(layout(width = 300f).compact)
+        assertTrue(layout(width = 300f).densePadding)
     }
 
     @Test fun heightBudgetExpandsTypingAreaInsteadOfHardCappingAtTwoLines() {
@@ -44,13 +44,25 @@ class GlassComposerLayoutTest {
         assertEquals(1, composerMaxLines(80f, 1f))
     }
     @Test fun quickMessagesAndLargeTextReserveEditorRoomWithoutDraftRelayout() {
-        assertFalse(layout(width = 320f, quick = true).compact)
-        assertFalse(layout(width = 320f, quick = true, draft = true, loading = true).compact)
-        assertTrue(layout(width = 348f, quick = true).compact)
-        assertFalse(layout(width = 340f, fontScale = 2f).compact)
-        assertTrue(layout(width = 364f, fontScale = 2f).compact)
-        assertFalse(layout(width = 380f, quick = true, fontScale = 2f).compact)
-        assertTrue(layout(width = 412f, quick = true, fontScale = 2f).compact)
-        assertTrue(layout(width = 320f, fontScale = Float.NaN).compact)
+        assertFalse(layout(width = 320f, quick = true).densePadding)
+        assertFalse(layout(width = 320f, quick = true, draft = true, loading = true).densePadding)
+        assertTrue(layout(width = 348f, quick = true).densePadding)
+        assertFalse(layout(width = 340f, fontScale = 2f).densePadding)
+        assertTrue(layout(width = 364f, fontScale = 2f).densePadding)
+        assertFalse(layout(width = 380f, quick = true, fontScale = 2f).densePadding)
+        assertTrue(layout(width = 412f, quick = true, fontScale = 2f).densePadding)
+        assertTrue(layout(width = 320f, fontScale = Float.NaN).densePadding)
+    }
+    @Test fun toolbarTargetsRemainReachableForDenseAndNarrowEditor() {
+        for (width in listOf(240f, 280f, 320f, 360f)) {
+            for (font in listOf(1f, 1.5f, 2f)) {
+                val noDraft = layout(width = width, fontScale = font)
+                val withDraft = layout(width = width, fontScale = font, draft = true)
+                assertEquals(noDraft.densePadding, withDraft.densePadding)
+                assertTrue(withDraft.showSend)
+                assertTrue(layout(width = width, fontScale = font, loading = true).showSend)
+                assertFalse(layout(width = width, fontScale = font, recording = true).showSend)
+            }
+        }
     }
 }

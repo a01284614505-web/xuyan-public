@@ -20,8 +20,9 @@ data class MessageDeliveryOptions(
 ) {
     val maxBubbles: Int get() = count.coerceIn(1, 5)
 
-    fun enabled(rp: Boolean): Boolean = continuous && (!rp || rpContinuous)
-    fun realtimeEnabled(rp: Boolean): Boolean = realtime && (!rp || rpContinuous)
+    fun enabled(rp: Boolean, persistentReasoning: Boolean = false): Boolean = continuous && !persistentReasoning && (!rp || rpContinuous)
+    fun realtimeAvailable(rp: Boolean, persistentReasoning: Boolean = false): Boolean = !persistentReasoning && (!rp || rpContinuous)
+    fun realtimeEnabled(rp: Boolean, persistentReasoning: Boolean = false): Boolean = realtime && realtimeAvailable(rp, persistentReasoning)
 
     fun delayMs(): Long {
         val minimum = low.coerceIn(200, 5000)

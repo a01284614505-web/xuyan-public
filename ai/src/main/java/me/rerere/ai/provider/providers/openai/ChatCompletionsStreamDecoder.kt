@@ -29,6 +29,8 @@ import kotlin.time.Clock
 
 internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
     private val streamState = ChatCompletionsStreamState()
+    // A gateway may omit both response and call IDs on every step.
+    private val fallbackPrefix by lazy { "call_" + java.util.UUID.randomUUID().toString().replace("-", "") }
     private val toolIdsByIndex = mutableMapOf<Int, String>()
     private val reasoningDetailsByIndex = linkedMapOf<Int, JsonObject>()
     private var responseId: String? = null
@@ -57,9 +59,10 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
                             val toolCall = element.jsonObjectOrNull ?: return@forEachIndexed
                             val index = toolCall["index"]?.jsonPrimitive?.intOrNull ?: fallbackIndex
                             val toolId = toolCall["id"]?.jsonPrimitive?.contentOrNull
+                                ?.takeIf { it.isNotBlank() }
                                 ?.also { toolIdsByIndex[index] = it }
                                 ?: toolIdsByIndex.getOrPut(index) {
-                                    "${responseId ?: "response"}:tool-$index"
+                                    "${fallbackPrefix}_$index"
                                 }
                             val function = toolCall["function"]?.jsonObjectOrNull
                             addAll(streamState.append(

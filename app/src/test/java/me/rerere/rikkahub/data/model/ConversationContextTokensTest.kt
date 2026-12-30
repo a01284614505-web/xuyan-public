@@ -77,4 +77,16 @@ class ConversationContextTokensTest {
     fun `returns null without any reply`() {
         assertNull(conversation(UIMessage.user("hi")).lastContextTokens())
     }
+
+    @Test
+    fun ambiguousMeasurementsAndTiedCheckpointAreUnknown() {
+        val reply = assistantMessage(1, usage = TokenUsage(promptTokens = 500, completionTokens = 1))
+        assertNull(conversation(reply.copy(stepCount = 2)).lastContextTokens())
+        assertNull(conversation(reply.copy(usage = TokenUsage(promptTokens = 0, completionTokens = 0))).lastContextTokens())
+        val checkpoint = UIMessage.user("summary").copy(createdAt = at(1), isContextCheckpoint = true)
+        assertNull(conversation(reply, checkpoint).lastContextTokens())
+        assertEquals(501, conversation(checkpoint, reply).lastContextTokens())
+        val bubble = assistantMessage(2).copy(sequenceId = reply.id, modelId = Uuid.random())
+        assertNull(conversation(reply, bubble).lastContextTokens())
+    }
 }

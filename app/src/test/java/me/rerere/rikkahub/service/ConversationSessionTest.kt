@@ -20,6 +20,16 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.requireRpDraftBasis
+import me.rerere.rikkahub.data.model.selectBranch
+import me.rerere.rikkahub.data.model.withRpDraft
+import me.rerere.rikkahub.data.rp.RpConfig
+import me.rerere.rikkahub.data.rp.RpCardImporter
+import me.rerere.rikkahub.data.rp.RpImporter
+import me.rerere.rikkahub.data.rp.withCard
+import me.rerere.rikkahub.data.rp.assembleRpRequest
+import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -30,6 +40,84 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ConversationSessionTest {
+    @Test
+    fun delayedStopCannotCancelAReplacementApprovalEvenAfterItsJobEnds() = runTest {
+        val id = Uuid.random()
+        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, FakeConversationStore(), {})
+        session.initialize(load = { Conversation.ofId(id) })
+        val unwinding = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        session.setJob(launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) {
+                    unwinding.complete(Unit)
+                    release.await()
+                }
+            }
+        })
+        val stop = launch { session.stopGeneration() }
+        unwinding.await()
+        val next = UIMessage.assistant("").copy(parts = listOf(
+            UIMessagePart.Tool("new", "write", "{}", approvalState = me.rerere.ai.ui.ToolApprovalState.Pending)
+        ))
+        val replacement = launch(start = CoroutineStart.LAZY) {
+            session.update { it.upsertMessage(Uuid.random(), next) }
+            session.replyMessageId.value = next.id
+        }
+        session.setJob(replacement)
+        replacement.join()
+        release.complete(Unit)
+        stop.join()
+        assertNull(session.getJob())
+        assertEquals(next, session.state.value.currentMessages.single())
+        assertTrue(session.inbox.state.value.paused)
+    }
+
+    @Test
+    fun `companion rollback stops at primary commit and flush retries derived work`() = runTest {
+        for (stage in listOf("primary", "fts", "digest", "cleanup")) {
+            val id = Uuid.random()
+            var disk = Conversation.ofId(id)
+            var inject = true
+            val completed = mutableSetOf<String>()
+            var writes = 0
+            val store = object : ConversationStore {
+                override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
+                override suspend fun write(previous: Conversation?, current: Conversation) =
+                    writeTracked(previous, current) {}
+
+                override suspend fun writeTracked(previous: Conversation?, current: Conversation, onCommitted: () -> Unit) {
+                    writes++
+                    if (inject && stage == "primary") error(stage)
+                    disk = current
+                    onCommitted()
+                    for (step in listOf("fts", "digest", "cleanup")) {
+                        if (inject && step == stage) error(step)
+                        completed += step
+                    }
+                }
+            }
+            val session = ConversationSession(id, disk, this, store, {})
+            session.initialize(load = { disk })
+            val message = UIMessage.assistant("fixture").copy(proactive = true)
+            val failure = runCatching { session.appendCompanion(disk, message) { true } }.exceptionOrNull()
+            assertEquals(stage, failure?.message)
+            val expected = if (stage == "primary") 0 else 1
+            assertEquals(expected, disk.messageNodes.count { it.id == message.id })
+            assertEquals(expected, session.state.value.messageNodes.count { it.id == message.id })
+            inject = false
+            session.flush()
+            val afterRetry = writes
+            session.flush()
+            assertEquals(afterRetry, writes)
+            assertEquals(expected, disk.messageNodes.count { it.id == message.id })
+            if (expected == 1) assertEquals(setOf("fts", "digest", "cleanup"), completed)
+            session.cleanup()
+        }
+    }
+
     @Test
     fun `explicit rp snapshot persists before the first message`() = runBlocking {
         val id = Uuid.random()
@@ -43,6 +131,53 @@ class ConversationSessionTest {
         assertTrue(session.existsInDatabase)
         assertEquals(rp, store.persisted?.config?.rp)
         assertTrue(store.persisted!!.messageNodes.isEmpty())
+    }
+
+    @Test
+    fun `saved RP snapshots are independent across two chats and stale editor callbacks cannot overwrite a newer configuration`() = runBlocking {
+        val assistant = Uuid.random()
+        val aId = Uuid.random()
+        val bId = Uuid.random()
+        val card = RpCardImporter.importCard("""{"name":"Fixture","first_mes":"one","alternate_greetings":["two"]}""".toByteArray())
+        val rp = RpConfig(enabled = true).withCard(card)
+        val aSettings = rp.copy(preset = RpImporter.importPreset("""{"prompts":[{"identifier":"A","content":"A_PRESET","enabled":true},{"identifier":"chatHistory","marker":true,"enabled":true}]}"""),
+            extensions = rp.extensions.copy(interactiveHtml = true))
+        val aStore = FakeConversationStore()
+        val bStore = FakeConversationStore()
+        val a = ConversationSession(aId, Conversation.ofId(aId, assistant), this, aStore, {})
+        val b = ConversationSession(bId, Conversation.ofId(bId, assistant), this, bStore, {})
+        a.initialize(load = { null }, create = { Conversation.ofId(aId, assistant).copy(config = ConversationConfig()) })
+        b.initialize(load = { null }, create = { Conversation.ofId(bId, assistant).copy(config = ConversationConfig(rp = rp)) })
+        a.update { it.withRpDraft(aSettings, emptyList()) }
+        val selected = a.update { it.selectBranch(it.messageNodes.single().id, 1) }
+        a.flush()
+        b.update { it.withRpDraft(rp, emptyList()) }
+        b.flush()
+        val persisted = JsonInstant.decodeFromString<Conversation>(JsonInstant.encodeToString(aStore.persisted!!))
+        assertEquals(1, persisted.config!!.rp.openingIndex)
+        assertTrue(persisted.config!!.rp.extensions.interactiveHtml)
+        assertFalse(bStore.persisted!!.config!!.rp.extensions.interactiveHtml)
+        assertEquals("two", persisted.currentMessages.single().toText())
+        val assembledA = assembleRpRequest(persisted.config!!.rp, persisted.currentMessages).messages.joinToString("\n") { it.toText() }
+        val assembledB = assembleRpRequest(bStore.persisted!!.config!!.rp, bStore.persisted!!.currentMessages).messages.joinToString("\n") { it.toText() }
+        assertTrue(assembledA.contains("A_PRESET"))
+        assertFalse(assembledB.contains("A_PRESET"))
+        val newer = selected.config!!.rp.copy(extensions = selected.config!!.rp.extensions.copy(interactiveHtml = false))
+        a.update { it.withRpDraft(newer, emptyList()) }
+        a.flush()
+        val before = aStore.persisted
+        val stale = runCatching {
+            a.update { latest -> latest.requireRpDraftBasis(selected.config!!.rp); latest.withRpDraft(aSettings, emptyList()) }
+        }
+        assertTrue(stale.isFailure)
+        a.flush()
+        assertEquals(before, aStore.persisted)
+        assertEquals(newer, a.state.value.config!!.rp)
+        a.update { latest -> latest.requireRpDraftBasis(newer); latest.withRpDraft(newer.copy(profile = newer.profile.copy(user = "new")), emptyList()) }
+        a.flush()
+        assertEquals("two", aStore.persisted!!.currentMessages.single().toText())
+        assertEquals(rp, bStore.persisted!!.config!!.rp)
+        a.cleanup(); b.cleanup()
     }
 
     @Test
@@ -162,11 +297,16 @@ class ConversationSessionTest {
                 },
             )
         }
-        // 第二次修改要等第一次落库完成，内存和数据库的先后始终一致
-        assertTrue(session.state.value.isPinned)
-        assertFalse(second.isCompleted)
-        val streaming = session.update { it.updateCurrentMessages(listOf(partialReply())) }
-        allowFirstSave.complete(Unit)
+        // Keep the visible pin unchanged until durable persistence; the second write is queued.
+        // Always release the synthetic non-cancellable write, even if an assertion fails.
+        val streaming = try {
+            assertFalse(session.state.value.isPinned)
+            assertFalse(persisted.isPinned)
+            assertFalse(second.isCompleted)
+            session.update { it.updateCurrentMessages(listOf(partialReply())) }
+        } finally {
+            allowFirstSave.complete(Unit)
+        }
         first.join()
         second.join()
         assertEquals(listOf(true, false), writtenPins)

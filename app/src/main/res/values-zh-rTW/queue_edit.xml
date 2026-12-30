@@ -1,0 +1,3 @@
+<resources>
+    <string name="queue_edit_save_failed">無法儲存此待傳送編輯，原訊息未變更，可重試或取消。</string>
+</resources>

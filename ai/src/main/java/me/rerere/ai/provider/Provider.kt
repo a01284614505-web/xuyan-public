@@ -92,6 +92,7 @@ data class TextGenerationParams(
     val budgetPromptSource: BudgetPromptSource? = null,
     val budgetStrictOverride: Boolean? = null,
     val budgetCheckpointId: String? = null,
+    val responsesMergeSystems: Boolean = false,
 )
 
 @Serializable

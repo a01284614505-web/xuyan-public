@@ -1,0 +1,36 @@
+<resources>
+    <string name="subagents_title">Delegated workers</string>
+    <string name="subagents_enable">Enable subagents</string>
+    <string name="subagents_description">Delegate approved tasks to independent assistants in ordinary tool-capable chats. Each uses its configured model; no inherited tools or private history.</string>
+    <string name="subagents_concurrency">Global concurrency</string>
+    <string name="subagents_auto">Auto</string>
+    <string name="subagents_custom">Custom</string>
+    <string name="subagents_unlimited">Unlimited</string>
+    <string name="subagents_auto_hint">Auto recommends %1$d concurrent requests. Custom and unlimited do not use this recommendation. Provider limits still apply. Active requests finish when reducing concurrency; raising it releases waiting requests.</string>
+    <string name="subagents_custom_count">Custom concurrent requests (1 = serial)</string>
+    <string name="subagents_task_count">Tasks per approved batch</string>
+    <string name="subagents_timeout">Task timeout (seconds)</string>
+    <string name="subagents_input_limit">Input context per task (characters)</string>
+    <string name="subagents_result_limit">Result preview per task (characters)</string>
+    <string name="subagents_approval_hint">Approve only the listed tasks you want to send to the configured provider. Stop the parent to cancel all; failed or interrupted tasks require a new approved batch.</string>
+    <string name="subagents_queued">Queued</string>
+    <string name="subagents_running">Running</string>
+    <string name="subagents_succeeded">Succeeded</string>
+    <string name="subagents_failed">Failed</string>
+    <string name="subagents_skipped">Skipped</string>
+    <string name="subagents_interrupted">Interrupted</string>
+    <string name="subagents_cancelled">Cancelled</string>
+    <string name="subagents_cancel_task">Cancel task</string>
+    <string name="subagents_members">Assistant members</string>
+    <string name="subagents_members_hint">Select existing assistants to make them available for approved batches. Each uses its own model and role, without private history or tools. Only the device clock can be separately enabled.</string>
+    <string name="subagents_member_count">Assistant members (%1$d)</string>
+    <string name="subagents_member_unavailable">Member unavailable or changed</string>
+    <string name="subagents_clock_permission">Allow device clock only</string>
+    <string name="subagents_limits">Concurrency and limits</string>
+    <string name="subagents_parent_member">Current assistant</string>
+    <string name="subagents_retry_hint">To resume, ask the main assistant to retry only these tasks in a newly approved batch: %1$s</string>
+    <string name="subagents_batch_count">Team · %1$d tasks</string>
+    <string name="subagents_progress_count">Team · %1$d/%2$d finished</string>
+    <string name="subagents_copy_retry">Copy retry request</string>
+    <string name="subagents_retry_prompt">From delegation batch %2$s, retry only failed or interrupted tasks %1$s. Reuse successful outcomes as context and ask me to approve the new batch.</string>
+</resources>

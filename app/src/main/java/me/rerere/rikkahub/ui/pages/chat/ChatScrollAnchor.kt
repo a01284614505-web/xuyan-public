@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -28,7 +29,7 @@ import me.rerere.rikkahub.data.model.MessageNode
  * 回复变长时空白同步变短，总高度不变，列表也就不会动。
  */
 @Stable
-class ChatScrollAnchorState {
+class ChatScrollAnchorState(val followReply: Boolean = false) {
     /** 置顶的用户消息节点，没有时列表按原来的方式滚到底、跟随输出 */
     var nodeId: Uuid? by mutableStateOf(null)
         private set
@@ -44,8 +45,19 @@ class ChatScrollAnchorState {
     // 置顶后一直把锚点按在顶部，直到用户自己滚动
     internal var pinned = false
     internal var selfScrolling = false
+    internal var userNavigationRevision = 0
+        private set
+    internal fun userNavigated(cancelPendingSend: Boolean = false) {
+        userNavigationRevision++
+        pinned = false
+        if (cancelPendingSend) {
+            waitingForNewUserMessage = false
+            lastUserNodeIdBeforeSend = null
+        }
+    }
 
     fun anchorNextUserMessage(nodes: List<MessageNode>) {
+        if (followReply) return
         waitingForNewUserMessage = true
         lastUserNodeIdBeforeSend = nodes.lastOrNull { it.isAnchorable() }?.id
     }
@@ -60,6 +72,7 @@ class ChatScrollAnchorState {
 
     /** 重新生成时置顶这条消息所在那一轮的用户消息 */
     fun anchorTurnOf(nodes: List<MessageNode>, messageId: Uuid) {
+        if (followReply) return
         val index = nodes.indexOfFirst { node -> node.messages.any { it.id == messageId } }
         if (index == -1) return
         val userIndex = (index downTo 0).firstOrNull { nodes[it].isAnchorable() } ?: return
@@ -102,7 +115,8 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
     nodes: List<MessageNode>,
     bottomKey: Any,
 ): IntState {
-    val minHeight = remember { mutableIntStateOf(0) }
+    val minHeight = remember(this) { mutableIntStateOf(0) }
+    if (followReply) return minHeight
     val currentNodes by rememberUpdatedState(nodes)
     val anchorIndex by remember {
         derivedStateOf { nodeId?.let { id -> currentNodes.indexOfFirst { it.id == id } } ?: -1 }
@@ -114,17 +128,23 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
     // 用户自己滚动（拖动、跳转按钮、音量键）后就不再把锚点按回顶部
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling && !selfScrolling) pinned = false
+            if (scrolling && !selfScrolling) userNavigated()
         }
     }
 
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) userNavigated(cancelPendingSend = true)
+        }
+    }
     LaunchedEffect(scrollRequest) {
         if (scrollRequest == 0) return@LaunchedEffect
+        val revision = userNavigationRevision
         // 等新消息排进列表、空白按新锚点算好，不然内容不够长滚不到顶
         withFrameNanos {}
         withFrameNanos {}
         val index = anchorIndex
-        if (index < 0) return@LaunchedEffect
+        if (index < 0 || revision != userNavigationRevision || listState.isScrollInProgress) return@LaunchedEffect
         selfScrolling = true
         try {
             listState.animateScrollToItem(index)
@@ -132,7 +152,7 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
             selfScrolling = false
         }
         // 滚动途中空白还在变，落点差一点的话下面会校正
-        pinned = true
+        pinned = revision == userNavigationRevision && !listState.isScrollInProgress
     }
 
     LaunchedEffect(listState) {
@@ -187,4 +207,20 @@ private fun LazyListLayoutInfo.lastNodeMinHeight(anchorIndex: Int, lastNodeIndex
         lastItem.offset - anchorItem.offset
     }
     return (visibleHeight - otherHeight).coerceAtLeast(0)
+}
+
+/** A one-frame jump (e.g. accessibility or volume keys) can finish between snapshots. */
+internal class ReplyFollower {
+    private var atBottom = false
+    private var index = 0
+    private var offset = 0
+
+    fun update(firstIndex: Int, firstOffset: Int, canScroll: Boolean, scrolling: Boolean, loading: Boolean): Boolean {
+        val movedUp = firstIndex < index || (firstIndex == index && firstOffset < offset)
+        val follow = atBottom && canScroll && loading && !scrolling && !movedUp
+        atBottom = !canScroll
+        index = firstIndex
+        offset = firstOffset
+        return follow
+    }
 }

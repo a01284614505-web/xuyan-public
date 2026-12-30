@@ -24,3 +24,17 @@ internal class DuplexStep {
 正文之后可另起一行附加一个控制标记：<xuyan:again/> 表示还有自然需要说的下一条；<xuyan:pause-10/> 表示等待约十秒后再判断是否补一句（支持 2 到 20 秒）；<xuyan:wait/> 表示等待新消息；<xuyan:silence/> 表示不发言。通常发一条后等待即可，不需要回应每一句，不要刷屏，也不要复述已经看见的消息。只有标记时不产生气泡。工具调用和审批保持原有格式。"""
     }
 }
+
+/** Keep all currently unread user messages and the completed tool/result boundary together,
+ * including a normal-mode fallback after turning realtime off. Do not invent an ID that
+ * is not present in the actual selected request history. */
+internal fun protectedDuplexHistoryFrom(history: List<UIMessage>, unread: Set<Uuid>, toolBoundary: Uuid?): Uuid? {
+    val firstUnread = history.indexOfFirst { it.id in unread && it.role == MessageRole.USER && !it.isSynthetic }
+    val explicit = history.indexOfFirst { it.id == toolBoundary }
+    val previous = history.getOrNull(firstUnread - 1)
+    val recovered = if (previous != null && previous.let { message ->
+        message.role == MessageRole.ASSISTANT && message.getTools().isNotEmpty() &&
+            message.getTools().all { it.isExecuted } && message.parts.lastOrNull() is me.rerere.ai.ui.UIMessagePart.Tool
+    }) firstUnread - 1 else -1
+    return listOf(firstUnread, explicit, recovered).filter { it >= 0 }.minOrNull()?.let { history[it].id }
+}

@@ -1936,4 +1936,7 @@
   <string name="chat_page_recompress">重新壓縮</string>
   <string name="chat_page_compress_use_latest">此檢查點已被較新的摘要納入。請重新壓縮最新的檢查點。</string>
   <string name="chat_page_compress_invalid_summary">模型未傳回完整的結構化摘要。原有訊息和摘要已保留，請重試。</string>
+  <string name="setting_display_page_follow_reply">傳送後跟隨回覆</string>
+  <string name="setting_display_page_follow_reply_desc">關閉時將我的訊息置頂。向上捲動可暫停跟隨。</string>
+  <string name="chat_page_export_image_too_long">圖片過長，請減少選取的訊息或分批匯出。</string>
 </resources>

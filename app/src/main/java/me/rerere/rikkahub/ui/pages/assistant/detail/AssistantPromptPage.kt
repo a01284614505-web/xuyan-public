@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import me.rerere.rikkahub.ui.pages.extensions.DocumentImport
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -46,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.key
@@ -187,17 +190,35 @@ private fun AssistantPromptContent(
                 val systemPromptValue = rememberTextFieldState(
                     initialText = assistant.systemPrompt,
                 )
+                val latestAssistant by rememberUpdatedState(assistant)
                 LaunchedEffect(Unit) {
                     snapshotFlow { systemPromptValue.text }.collect {
                         onUpdate(
-                            assistant.copy(
+                            latestAssistant.copy(
                                 systemPrompt = it.toString()
                             )
                         )
                     }
                 }
 
-                TextArea(
+                var imported by remember(assistant.id) { mutableStateOf<String?>(null) }
+                DocumentImport(systemPromptValue.text.toString(), enabled = imported == null) { imported = it }
+                imported?.let { draft ->
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { imported = it },
+                        label = { Text(stringResource(R.string.doc_draft)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 8,
+                    )
+                    FlowRow {
+                        TextButton(onClick = { imported = null }) { Text(stringResource(R.string.cancel)) }
+                        TextButton(onClick = {
+                            systemPromptValue.setTextAndPlaceCursorAtEnd(draft)
+                            imported = null
+                        }) { Text(stringResource(R.string.assistant_page_save)) }
+                    }
+                } ?: TextArea(
                     state = systemPromptValue,
                     label = "助手任务提示词",
                     minLines = 5,
@@ -219,7 +240,8 @@ private fun AssistantPromptContent(
                         DefaultPlaceholderProvider.placeholders.forEach { (k, info) ->
                             Tag(
                                 onClick = {
-                                    systemPromptValue.insertAtCursor("{{$k}}")
+                                    if (imported == null) systemPromptValue.insertAtCursor("{{$k}}")
+                                    else imported = imported.orEmpty() + "{{$k}}"
                                 }
                             ) {
                                 info.displayName()

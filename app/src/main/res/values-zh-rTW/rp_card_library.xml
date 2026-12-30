@@ -1,0 +1,28 @@
+<resources>
+    <string name="rp_lib_title">角色卡庫</string>
+    <string name="rp_lib_assistant">預設模式、獨立 RP 與角色卡庫</string>
+    <string name="rp_lib_note">僅儲存在本機，不隨備份轉移。請保留原始檔案。略過 PNG 圖片，不執行指令碼或載入外部資源。</string>
+    <string name="rp_lib_import">批次加入 JSON / PNG（最多 32 張）</string>
+    <string name="rp_lib_back">返回</string>
+    <string name="rp_lib_stop">停止匯入</string>
+    <string name="rp_lib_stopped">已停止，已儲存的卡片仍可使用。</string>
+    <string name="rp_lib_limit">每次最多選取 32 個檔案。</string>
+    <string name="rp_lib_storage">有卡片無法讀取或儲存，請重新開啟卡庫。</string>
+    <string name="rp_lib_hide">關閉匯入報告</string>
+    <string name="rp_lib_added">已加入</string>
+    <string name="rp_lib_duplicate">庫中已有</string>
+    <string name="rp_lib_invalid">無法讀取、格式不支援或超限（JSON 2 MiB，PNG 8 MiB）</string>
+    <string name="rp_lib_full">卡庫已滿（128 張或 64 MiB）</string>
+    <string name="rp_lib_search">名稱、描述或標籤</string>
+    <string name="rp_lib_favorites">只看收藏的角色卡</string>
+    <string name="rp_lib_empty">沒有符合條件的角色卡</string>
+    <string name="rp_lib_star">收藏角色卡</string>
+    <string name="rp_lib_labels">我的標籤</string>
+    <string name="rp_lib_rules">用逗號分隔，最多 16 個，每個最多 40 字。</string>
+    <string name="rp_lib_save">儲存收藏與標籤</string>
+    <string name="rp_lib_preview">預覽節錄 · %1$d 則備選開場。套用將取代草稿角色資料及開場選擇，請在 RP 中檢查並儲存。世界書需另行綁定。</string>
+    <string name="rp_lib_apply">套用至 RP 草稿</string>
+    <string name="rp_lib_delete">從卡庫刪除</string>
+    <string name="rp_lib_confirm">刪除此卡和標籤？現有故事仍保留各自的副本。</string>
+    <string name="rp_lib_review">資源類型不明確或檔案混合：請使用單角色卡匯入入口預覽並選擇。</string>
+</resources>

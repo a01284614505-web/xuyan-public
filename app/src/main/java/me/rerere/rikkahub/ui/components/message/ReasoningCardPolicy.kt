@@ -26,6 +26,7 @@ internal fun resolveReasoningCardState(
     showThinking: Boolean,
     autoClose: Boolean,
 ): ReasoningCardState = when {
+    !showThinking && current == ReasoningCardState.Preview -> ReasoningCardState.Collapsed
     loading && !current.expanded && showThinking -> ReasoningCardState.Preview
     !loading && current.expanded && autoClose -> ReasoningCardState.Collapsed
     !loading && current.expanded -> ReasoningCardState.Expanded

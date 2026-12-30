@@ -108,5 +108,9 @@ sealed interface AgentFinishReason {
  */
 fun runAgent(request: AgentRequest, hooks: AgentHooks): Flow<AgentEvent> = flow {
     require(request.maxSteps > 0) { "maxSteps must be positive" }
+    val names = hashSetOf<String>()
+    require(request.tools.all { it.name.isNotBlank() && names.add(it.name) }) {
+        "Tool names must be nonblank and unique. Disable or rename conflicting tools."
+    }
     AgentLoop(request, hooks, this).run()
 }

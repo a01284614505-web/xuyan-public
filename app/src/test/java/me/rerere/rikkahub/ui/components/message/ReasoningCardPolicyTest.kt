@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ReasoningCardPolicyTest {
+    @Test fun turningOffAutomaticDisplayStopsPreviewEvenAtCompletion() {
+        for (loading in listOf(true, false)) {
+            assertEquals(ReasoningCardState.Collapsed,
+                resolveReasoningCardState(ReasoningCardState.Preview, loading, false, false))
+        }
+        assertEquals(ReasoningCardState.Expanded,
+            resolveReasoningCardState(ReasoningCardState.Expanded, true, false, false))
+    }
+
     @Test fun `summary first shown after completion respects disabled auto close`() {
         assertEquals(ReasoningCardState.Expanded, initialReasoningCardState(false, true, false))
     }

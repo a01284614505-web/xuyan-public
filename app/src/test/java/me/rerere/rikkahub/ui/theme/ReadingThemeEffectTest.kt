@@ -44,6 +44,21 @@ class ReadingThemeEffectTest {
         assertEquals(BackgroundEffectType.BLUR, theme.inputEffect(theme.withInputEffectEnabled(disabled, true), 33).backgroundEffectType)
     }
 
+    @Test fun glassAndNonGlassEffectsAreIndependent() {
+        val global = DisplaySetting(enableBlurEffect = true, backgroundEffectType = BackgroundEffectType.BLUR)
+        assertEquals(BackgroundEffectType.GLASS, ReadingTheme.GLASS.inputEffect(global, 33).backgroundEffectType)
+        val explicit = ReadingTheme.GLASS.withInputEffectType(global, BackgroundEffectType.GLASS)
+        assertEquals(BackgroundEffectType.BLUR, explicit.backgroundEffectType)
+        val off = ReadingTheme.BOOK.withInputEffectEnabled(explicit, false)
+        assertTrue(ReadingTheme.GLASS.inputEffect(off, 33).enableBlurEffect)
+        val blurred = ReadingTheme.GLASS.withInputEffectType(off, BackgroundEffectType.BLUR)
+        assertFalse(blurred.enableBlurEffect)
+        assertEquals(BackgroundEffectType.BLUR, ReadingTheme.GLASS.inputEffect(blurred, 33).backgroundEffectType)
+        val reduced = ReadingTheme.GLASS.withInputEffectEnabled(explicit, false)
+        assertFalse(ReadingTheme.GLASS.inputEffect(reduced, 33).enableBlurEffect)
+        assertTrue(ReadingTheme.STANDARD.inputEffect(reduced, 33).enableBlurEffect)
+    }
+
     @Test fun standardAndBookHonorExplicitSwitchAndType() {
         for (theme in listOf(ReadingTheme.STANDARD, ReadingTheme.BOOK)) {
             val off = DisplaySetting(enableBlurEffect = false, backgroundEffectType = BackgroundEffectType.GLASS)

@@ -31,6 +31,39 @@ class XuyanUpdateTest {
         assertEquals(204, chooseUpdate(releases, 202, true, abis)?.versionCode)
     }
 
+    @Test fun developmentReleaseOffersUpgradeFrom206ButNotStableChannel() {
+        val candidate = release(207, true).copy(
+            tag = "rp-play-v3.3.1-207-development-preview",
+            body = "开发测试版：稳定用户可先不更新。"
+        )
+        val releases = listOf(candidate, release(206, true), release(205))
+        assertEquals(205, chooseUpdate(releases, 204, false, abis)?.versionCode)
+        assertNull(chooseUpdate(releases, 205, false, abis))
+        assertNull(chooseUpdate(releases, 206, false, abis))
+        val update = requireNotNull(chooseUpdate(releases, 206, true, abis))
+        assertEquals(207, update.versionCode)
+        assertTrue(update.prerelease)
+        assertTrue(update.changelog.contains("稳定用户可先不更新"))
+        assertEquals("Xuyan-RP-Play-3.3.1-207-arm64.apk", update.downloads.single().name)
+        assertNull(chooseUpdate(releases, 207, true, abis))
+    }
+
+    @Test fun majorBetaUsesMonotonicAndroidCodeAndExplicitPreviewChannel() {
+        val beta = release(207, true, listOf(apk(207).copy(name = "Xuyan-RP-Play-4.0.0-207-arm64.apk"))).copy(
+            tag = "rp-play-v4.0.0-207-beta.1"
+        )
+        val releases = listOf(beta, release(206), release(205))
+        assertEquals(206, chooseUpdate(releases, 205, false, abis)?.versionCode)
+        assertNull(chooseUpdate(releases, 206, false, abis))
+        val update = requireNotNull(chooseUpdate(releases, 206, true, abis))
+        assertTrue(update.prerelease)
+        assertEquals("4.0.0", update.version)
+        assertEquals(207, update.versionCode)
+        assertEquals("Xuyan-RP-Play-4.0.0-207-arm64.apk", update.downloads.single().name)
+        assertNull(chooseUpdate(releases, 207, true, abis))
+        assertNull(chooseUpdate(listOf(beta.copy(draft = true)), 206, true, abis))
+    }
+
     @Test fun rejectsUnrelatedReleaseTagAndUnexpectedAssetNames() {
         assertNull(chooseUpdate(listOf(release(203).copy(tag = "v9.0.0")), 202, true, abis))
         assertNull(chooseUpdate(listOf(release(203, assets = listOf(apk(202)))), 202, true, abis))

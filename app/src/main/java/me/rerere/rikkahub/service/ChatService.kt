@@ -104,7 +104,9 @@ import me.rerere.rikkahub.data.model.withAssistantUpdate
 import me.rerere.rikkahub.data.model.withNodeFavorite
 import me.rerere.rikkahub.data.model.withAssistantGreetings
 import me.rerere.rikkahub.data.model.withRpDraft
+import me.rerere.rikkahub.data.model.requireRpDraftBasis
 import me.rerere.rikkahub.data.model.withRpConfig
+import me.rerere.rikkahub.data.model.pendingCall
 import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.model.withoutConversationFields
@@ -113,9 +115,26 @@ import me.rerere.rikkahub.data.draft.ComposerDraftStore
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.rp.RpConfig
+import me.rerere.rikkahub.data.rp.RpWorld
+import me.rerere.rikkahub.data.rp.RpCharacterCard
+import me.rerere.rikkahub.data.model.HybridCardReview
+import me.rerere.rikkahub.data.model.validatedCard
+import me.rerere.rikkahub.data.rp.RpImportConfirmation
+import me.rerere.rikkahub.data.model.CardAction
+import me.rerere.rikkahub.data.model.newCardChat
+import me.rerere.rikkahub.data.model.writingTools
+import me.rerere.rikkahub.data.rp.RpCardLibrary
+import me.rerere.rikkahub.data.rp.CardStatus
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.rp.RpMvu
+import me.rerere.rikkahub.data.rp.RpNativeStory
+import me.rerere.rikkahub.data.plugin.TavernHelperPlugin
 import me.rerere.rikkahub.data.rp.TavernRuntime
 import me.rerere.rikkahub.data.rp.TavernRuntimeState
+import me.rerere.rikkahub.data.rp.TavernMvuPhase
+import me.rerere.rikkahub.data.rp.tavernMvuRevision
+import me.rerere.rikkahub.data.rp.tavernScriptKey
+import me.rerere.rikkahub.data.rp.tavernState
 import me.rerere.rikkahub.data.rp.enabledTavernScripts
 import me.rerere.rikkahub.data.rp.tavernHistory
 import me.rerere.rikkahub.data.rp.tavernCheckpoint
@@ -124,6 +143,8 @@ import me.rerere.rikkahub.data.rp.withTavernCheckpoint
 import me.rerere.rikkahub.data.rp.tavernButtons
 import me.rerere.rikkahub.data.rp.resetTavernState
 import me.rerere.rikkahub.data.rp.tavernFork
+import me.rerere.rikkahub.data.rp.matchesTavernPage
+import me.rerere.rikkahub.data.rp.applyTavernPageMutation
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
 
@@ -206,6 +227,9 @@ class ChatService internal constructor(
         dispatchTavernEventLocked(session, event, messageId, args, targetScriptId)
     }
 
+    private fun completeRpMvu(rp: RpConfig, message: UIMessage): UIMessage = RpMvu.complete(rp, message,
+        advanced = TavernHelperPlugin.snapshot(context).enabled && rp.enabledTavernScripts().isNotEmpty())
+
     /** Serialized with sent inputs. Scripts never get a raw model stream, tools, hidden context or settings. */
     private suspend fun dispatchTavernEventLocked(
         session: ConversationSession,
@@ -213,10 +237,13 @@ class ChatService internal constructor(
         messageId: Uuid? = null,
         args: JsonArray = JsonArray(emptyList()),
         targetScriptId: String? = null,
+        renderedLineage: String? = null,
+        onCommitted: (String?) -> Unit = {},
     ) {
         val snapshot = session.state.value
         val rp = snapshot.config?.rp ?: return
-        if (rp.enabledTavernScripts().isEmpty()) return
+        val plugin = TavernHelperPlugin.snapshot(context)
+        if (!plugin.enabled || rp.enabledTavernScripts().isEmpty()) return
         val incarnation = session.incarnation
         try {
             // Do not expose a streamed partial reply when another event arrives during generation.
@@ -233,72 +260,191 @@ class ChatService internal constructor(
             if (index != null && index < 0) return
             val length = if (index == null) history.messages.size else index + 1
             val isNewMessage = event == TavernRuntime.MESSAGE_SENT || event == TavernRuntime.MESSAGE_RECEIVED
-            val eventKey = if (isNewMessage && messageId != null) "$event:$messageId" else null
+            val rendered = event == TavernRuntime.USER_RENDERED || event == TavernRuntime.CHARACTER_RENDERED
+            val eventKey = if ((isNewMessage || rendered) && messageId != null) "$event:$messageId" else null
             val exact = rp.tavernCheckpoint(history, length)?.takeIf { it.length == length }
-            if (eventKey != null && eventKey in exact?.events.orEmpty()) return
+            val eventRevision = if (event == TavernRuntime.MESSAGE_RECEIVED && index != null) {
+                full.getOrNull(history.sourceIndices[index])?.tavernMvuRevision()?.let { "$eventKey:mvu:$it" }
+            } else null
+            if (eventKey != null && eventKey in exact?.events.orEmpty() &&
+                (eventRevision == null || eventRevision in exact?.events.orEmpty())) return
+            if (rendered) {
+                if (index == null || index != history.messages.lastIndex || renderedLineage != history.lineages.last()) return
+                val user = history.messages[index].role == "user"
+                if (user != (event == TavernRuntime.USER_RENDERED)) return
+                val prior = if (user) TavernRuntime.MESSAGE_SENT else TavernRuntime.MESSAGE_RECEIVED
+                if ("$prior:$messageId" !in exact?.events.orEmpty()) return
+            }
             val replayBefore = isNewMessage || event == TavernRuntime.MESSAGE_EDITED
             val from = if (index != null && replayBefore) index else length
-            val state = rp.tavernCheckpoint(history, from)?.state ?: TavernRuntimeState()
+            val continuationCheckpoint = if (event == TavernRuntime.MESSAGE_RECEIVED && index != null && eventKey != null) {
+                rp.extensions.tavernCheckpoints.asReversed().firstOrNull { candidate ->
+                    candidate.scriptKey == rp.tavernScriptKey() && candidate.length == length &&
+                        candidate.parentLineage == history.lineages[index] && eventKey in candidate.events
+                }
+            } else null
+            val state = continuationCheckpoint?.state ?: rp.tavernCheckpoint(history, from)?.state ?: TavernRuntimeState()
             val runtimeConfig = rp.copy(extensions = rp.extensions.copy(tavernRuntimeState = state))
             val selected = history.messages.take(length)
             val fullPrefix = if (length == 0) emptyList() else full.take(history.sourceIndices[length - 1] + 1)
-            val mvuData = if (!rp.extensions.mvu.enabled) emptyMap() else {
-                val mvu = RpMvu.replay(rp, fullPrefix)
+            val nativeReplay = if (rp.extensions.mvu.enabled) RpMvu.replay(rp, fullPrefix) else null
+            val mvuData = if (nativeReplay == null) emptyMap() else {
                 selected.indices.toList().takeLast(128).mapNotNull { i ->
-                    mvu.dataAtFloor(history.sourceIndices[i])?.let { data -> selected[i].id to data }
+                    nativeReplay.dataAtFloor(history.sourceIndices[i])?.let { data -> selected[i].id to data }
                 }.toMap()
             }
+            // Only a completed selected tail may accept an MVU mutation. Other event histories
+            // and previous floors remain read-only even for a trusted background script.
+            val actualTail = snapshot.currentMessages.lastOrNull()
+            val newOpeningScripts = rp.enabledTavernScripts().filter { it.id !in state.initialized }.mapTo(mutableSetOf()) { it.id }
+            val openingInitRequested = event == TavernRuntime.INIT && actualTail?.isRpOpening == true &&
+                (actualTail?.rpMvuInteractiveState == null || newOpeningScripts.isNotEmpty())
+            val nativeTarget = selected.lastOrNull()?.takeIf { row ->
+                val nodeIndex = snapshot.currentMessages.indexOfFirst { it.id.toString() == row.id }
+                val isTail = nodeIndex == snapshot.currentMessages.lastIndex
+                val laterOnlyInput = nodeIndex >= 0 && snapshot.currentMessages.drop(nodeIndex+1).none { it.role == MessageRole.ASSISTANT && !it.isSynthetic }
+                row.role == "assistant" && nodeIndex >= 0 && mvuData.containsKey(row.id) &&
+                    (event == TavernRuntime.MESSAGE_RECEIVED && laterOnlyInput || isTail &&
+                        (event == TavernRuntime.CHARACTER_RENDERED || targetScriptId != null ||
+                            openingInitRequested))
+            }
+            val nativeIndex = if (nativeTarget == null) null else history.sourceIndices.getOrNull(length - 1)
+            val nativePlan = if (nativeTarget != null && nativeIndex != null &&
+                (event == TavernRuntime.MESSAGE_RECEIVED || openingInitRequested)) {
+                try { RpMvu.advancedPlan(rp, fullPrefix, initializeOpening = openingInitRequested) } catch (e: Exception) {
+                    addError(IllegalStateException("MVU command parsing rejected this floor: ${e.message.orEmpty().take(120)}"), session.id)
+                    null
+                }
+            } else null
+            val nativePhase = if (nativePlan != null && nativeTarget != null) {
+                TavernMvuPhase(nativeTarget.id, nativePlan.before,
+                    snapshot.messageNodes.first { it.currentMessage.id.toString() == nativeTarget.id }.selectIndex, nativePlan,
+                    if (nativePlan.initialized && actualTail?.rpMvuInteractiveState != null) newOpeningScripts else null)
+            } else null
             val result = TavernRuntime.dispatch(
                 runtimeConfig, selected, event,
                 args = if (index == null) args else JsonArray(
-                    listOf(JsonPrimitive(index)) + (if (event == TavernRuntime.MESSAGE_RECEIVED) listOf(JsonPrimitive("normal")) else emptyList()) + args
+                    listOf(JsonPrimitive(index)) + (if (event == TavernRuntime.MESSAGE_RECEIVED || event == TavernRuntime.CHARACTER_RENDERED) listOf(JsonPrimitive("normal")) else emptyList()) + args
                 ),
                 targetScriptId = targetScriptId, mvuData = mvuData,
+                mvuPhase = nativePhase, nativeWritableId = nativeTarget?.id?.takeIf { event != TavernRuntime.INIT || nativePhase != null },
+                pluginAvailable = { plugin.permits(TavernHelperPlugin.snapshot(context)) },
             )
-            val installed = session.tryUpdate { latest ->
-                val live = latest.config ?: return@tryUpdate null
-                if (session.incarnation != incarnation || live.rp != rp ||
-                    rp.tavernHistory(visibleSnapshot(latest)).lineages.last() != history.lineages.last()
-                ) return@tryUpdate null
-                latest.copy(config = live.copy(rp = rp.withTavernCheckpoint(history, length, result.state, eventKey)))
+            val rewriteRejected = result.nativeMessageContent != null && snapshot.currentMessages.firstOrNull {
+                it.id.toString() == nativeTarget?.id
+            }?.parts?.count { it is UIMessagePart.Text } != 1
+            val effectiveState = if (rewriteRejected) state else result.state
+            val effectiveNative = if (rewriteRejected) nativePlan?.before?.get("stat_data") as? kotlinx.serialization.json.JsonObject else result.nativeMvuState
+            val effectiveContent = if (rewriteRejected) null else result.nativeMessageContent
+            val prefs = TavernHelperPlugin.preferences(context)
+            val installed = session.commitTavernEvent(incarnation) eventCommit@ { latest ->
+                val live = latest.config ?: return@eventCommit null
+                // SharedPreferences read is thread-safe and avoids plugin-monitor/session-monitor
+                // inversion. Once admitted, the durable commit is completed without suspension
+                // inside either Java monitor, and no provisional state was published.
+                if (!plugin.permits(TavernHelperPlugin.read(prefs)) || live.rp != rp ||
+                    visibleSnapshot(latest) != full) return@eventCommit null
+                val updated = if (effectiveNative != null || effectiveContent != null) {
+                    val floor = latest.messageNodes.firstOrNull { it.currentMessage.id.toString() == nativeTarget?.id }
+                        ?: return@eventCommit null
+                    val message = floor.currentMessage
+                    val parts = if (effectiveContent != null) {
+                        val locations = message.parts.indices.filter { message.parts[it] is UIMessagePart.Text }
+                        if (locations.size != 1) return@eventCommit null
+                        val i = locations.single()
+                        message.parts.toMutableList().also { it[i] = (it[i] as UIMessagePart.Text).copy(text = effectiveContent) }
+                    } else message.parts
+                    latest.upsertMessage(floor.id, message.copy(parts = parts,
+                        rpMvuInteractiveState = effectiveNative ?: message.rpMvuInteractiveState,
+                        rpMvuInteractiveAfterBlocks = if (effectiveNative != null) message.rpMvuUpdates.size else message.rpMvuInteractiveAfterBlocks,
+                        rpMvuPendingFrom = if (effectiveNative != null) null else message.rpMvuPendingFrom))
+                } else latest
+                val updatedRp = updated.config?.rp ?: rp
+                val updatedHistory = updatedRp.tavernHistory(visibleSnapshot(updated))
+                if (updatedHistory.messages.size != history.messages.size || length > updatedHistory.messages.size) return@eventCommit null
+                updated.copy(config = (updated.config ?: live).copy(rp = updatedRp.withTavernCheckpoint(updatedHistory, length, effectiveState, eventKey,
+                    eventRevision = eventRevision, clearEvent = if (eventRevision != null) "${TavernRuntime.CHARACTER_RENDERED}:$messageId" else null)))
             }
-            if (installed != null) session.flush()
-            if (result.errors.isNotEmpty()) {
+            if (installed != null) {
+                // Do not deliver a pending button draft after the global plugin has paused.
+                if (result.errors.isEmpty()) TavernHelperPlugin.commitIfCurrent(context, plugin) {
+                    onCommitted(result.replyDraft)
+                }
+            }
+            if ((result.errors.isNotEmpty() || result.mvuDiagnostics.isNotEmpty() || rewriteRejected) && plugin.permits(TavernHelperPlugin.snapshot(context))) {
                 addError(IllegalStateException("RP 扩展脚本执行未完成： " +
-                    result.errors.entries.joinToString("；") { (id, error) -> "${id.take(48)}: ${error.take(140)}" }),
+                    result.errors.entries.joinToString("；") { (id, error) -> "${id.take(48)}: ${error.take(140)}" } + result.mvuDiagnostics.joinToString("; ").take(1200) + if (rewriteRejected) " MVU rewrite requires a single text part; transaction rolled back." else ""),
                     session.id)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // The user's already-sent and model's completed text must survive a broken plugin.
-            Log.w(TAG, "RP script hook failed", e)
+            Log.w(TAG, chatDiagnostic("RP script hook failed", e))
             addError(IllegalStateException("RP 扩展脚本执行失败，已保留聊天记录。"), session.id)
         }
     }
 
-    suspend fun runTavernButton(conversationId: Uuid, scriptId: String, label: String) =
+    suspend fun tavernMessageRendered(conversationId: Uuid, messageId: Uuid, user: Boolean, lineage: String) =
+        withLoadedSession(conversationId, createIfMissing = false) { session ->
+            val event = if (user) TavernRuntime.USER_RENDERED else TavernRuntime.CHARACTER_RENDERED
+            session.tavernEventMutex.withLock {
+                dispatchTavernEventLocked(session, event, messageId, renderedLineage = lineage)
+            }
+        }
+
+    suspend fun runTavernButton(conversationId: Uuid, scriptId: String, label: String, onDraft: (String) -> Unit) =
         withLoadedSession(conversationId, createIfMissing = false) { session ->
             session.tavernEventMutex.withLock {
                 val snapshot = session.state.value
-                if (session.getJob() != null || snapshot.isAwaitingToolApproval ||
-                    snapshot.config?.rp?.tavernButtons(snapshot.currentMessages)?.none {
+                val pluginEnabled = TavernHelperPlugin.snapshot(context).enabled
+                if (!pluginEnabled || session.getJob() != null || snapshot.isAwaitingToolApproval ||
+                    snapshot.config?.rp?.tavernButtons(snapshot.currentMessages, pluginEnabled)?.none {
                         it.scriptId == scriptId && it.label == label
                     } != false
                 ) return@withLock false
-                dispatchTavernEventLocked(session, TavernRuntime.buttonEvent(label), targetScriptId = scriptId)
-                true
+                var committed = false
+                dispatchTavernEventLocked(session, TavernRuntime.buttonEvent(label), targetScriptId = scriptId) { draft ->
+                    committed = true
+                    draft?.let(onDraft)
+                }
+                committed
             }
         }
 
     private fun duplexOptions(session: ConversationSession): MessageDeliveryOptions? {
         if (!session.isInitialized) return null
         val conversation = session.state.value
-        val assistant = settingsStore.settingsFlow.value.getAssistantOf(conversation)
+        val settings = settingsStore.settingsFlow.value
+        val assistant = settings.getAssistantOf(conversation)
+        val model = settings.getChatModelOf(conversation) ?: return null
         return assistant.messageDelivery.takeIf {
-            assistant.id == conversation.assistantId &&
-                it.realtimeEnabled(conversation.isolatedStory || conversation.config?.rp?.enabled == true)
+            assistant.id == conversation.assistantId && it.realtimeEnabled(conversation.isolatedStory, model.persistentReasoning)
         }
+    }
+
+    internal suspend fun generateChatImage(
+        chat: Conversation,
+        target: ImageTarget,
+        prompt: String,
+        size: me.rerere.ai.ui.ImageGenSize,
+        manager: me.rerere.ai.provider.ProviderManager,
+        usage: me.rerere.rikkahub.data.ai.UsageRecorder,
+    ) = sessionManager.withSession(chat.id) { session ->
+        session.generateChatImage(
+            chat, target, prompt, size,
+            current = {
+                sessionManager.get(chat.id) === session && settingsStore.settingsFlow.value.chatImageTarget() == target
+            },
+            request = { params ->
+                val provider = manager.getProviderByType(target.provider)
+                val tag = me.rerere.rikkahub.data.ai.UsageTag(
+                    me.rerere.rikkahub.data.ai.UsageSource.IMAGE_GENERATION, chat.assistantId, chat.id,
+                )
+                usage.wrap(provider, tag).generateImage(target.provider, params)
+            },
+            persist = filesManager::storeChatImage,
+        )
     }
 
     internal fun companionBusy(conversationId: Uuid? = null) = sessionManager.snapshot().any {
@@ -324,11 +470,14 @@ class ChatService internal constructor(
             return { it.bindConfig(settings).fillModelSnapshots(settings).copy(newConversation = false) }
         }
 
-        override suspend fun write(previous: Conversation?, current: Conversation) {
+        override suspend fun write(previous: Conversation?, current: Conversation) =
+            writeTracked(previous, current) {}
+
+        override suspend fun writeTracked(previous: Conversation?, current: Conversation, onCommitted: () -> Unit) {
             if (previous == null && !conversationRepo.existsConversationById(current.id)) {
-                conversationRepo.insertConversation(current)
+                conversationRepo.insertConversationTracked(current, onCommitted)
             } else {
-                conversationRepo.updateConversation(current)
+                conversationRepo.updateConversationTracked(current, previous, onCommitted)
             }
             if (previous?.messageNodes !== current.messageNodes) {
                 digestIndex.written(current)
@@ -529,7 +678,7 @@ class ChatService internal constructor(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.w(TAG, "Could not persist composer draft conversation", e)
+            Log.w(TAG, chatDiagnostic("Could not persist composer draft conversation", e))
             false
         }
     }
@@ -545,7 +694,7 @@ class ChatService internal constructor(
                 if (!session.existsInDatabase) session.flushComposerDraft { composerDraftStore.hasDraft(conversationId) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "Could not persist composer draft on leaving chat", e)
+                Log.w(TAG, chatDiagnostic("Could not persist composer draft on leaving chat", e))
             } finally { session.release() }
         }
     }
@@ -618,7 +767,7 @@ class ChatService internal constructor(
         val deletedFiles = candidates.filter { it !in draftFiles }
         if (deletedFiles.isNotEmpty()) {
             filesManager.deleteChatFiles(deletedFiles)
-            Log.w(TAG, "deleteUnreferencedFiles: $deletedFiles")
+            Log.w(TAG, "deleteUnreferencedFiles: ${deletedFiles.size}")
         }
     }
 
@@ -640,16 +789,28 @@ class ChatService internal constructor(
     fun beginEditQueuedMessage(conversationId: Uuid, messageId: Uuid): QueuedMessage? =
         sessionManager.get(conversationId)?.inbox?.beginEdit(messageId)
 
+    fun beginScopedQueuedMessageEdit(conversationId: Uuid, messageId: Uuid): QueuedMessageEdit? =
+        sessionManager.get(conversationId)?.inbox?.beginEditLease(conversationId, messageId)
+
+    fun finishScopedQueuedMessageEdit(edit: QueuedMessageEdit, parts: List<UIMessagePart>?): Boolean {
+        val previous = sessionManager.get(edit.conversationId)?.inbox?.finishEdit(edit, parts) { replacement ->
+            composerDraftStore.commitPendingEdit(edit.conversationId, edit.messageId, replacement)
+        } ?: return false
+        if (parts != null) cleanupQueuedAttachments(previous)
+        dispatchInbox(edit.conversationId)
+        return true
+    }
+
+    /** Source compatibility for initial unbound edits only; reopening requires an edit lease. */
     fun finishEditQueuedMessage(
         conversationId: Uuid,
         messageId: Uuid,
         parts: List<UIMessagePart>? = null
     ) {
-        sessionManager.get(conversationId)?.inbox?.finishEdit(messageId, parts)
-            ?.let { previous ->
-                if (parts != null) composerDraftStore.updatePending(conversationId, messageId, parts)
-                cleanupQueuedAttachments(previous)
-            }
+        val previous = sessionManager.get(conversationId)?.inbox?.finishLegacyEdit(messageId, parts) { replacement ->
+            composerDraftStore.commitPendingEdit(conversationId, messageId, replacement)
+        } ?: return
+        if (parts != null) cleanupQueuedAttachments(previous)
         dispatchInbox(conversationId)
     }
 
@@ -676,7 +837,7 @@ class ChatService internal constructor(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 // 无法确认引用时保留文件，避免误删。
-                Log.w(TAG, "Failed to clean queued attachments", e)
+                Log.w(TAG, chatDiagnostic("Failed to clean queued attachments", e))
             }
         }
     }
@@ -695,6 +856,8 @@ class ChatService internal constructor(
         val session = sessionManager.get(conversationId) ?: return false
         synchronized(session) {
             if (session.getJob() !== expected || !expected.isActive || session.submittingMessage != null) return false
+            if (composerMessageId != null && (session.state.value.getMessageNodeByMessageId(composerMessageId) != null ||
+                session.inbox.state.value.items.any { it.id == composerMessageId })) return false
             val id = session.inbox.insertInterruption(parts, composerMessageId ?: Uuid.random())
             val jobs = session.cancelJobs()
             appScope.launch {
@@ -711,8 +874,81 @@ class ChatService internal constructor(
         return true
     }
 
-    fun sendStoryChoice(conversationId: Uuid, source: Uuid, text: String, signed: Boolean): Boolean {
-        ProactiveScheduler.input(conversationId)
+    /** The native floor click is the sole grant. Validate and publish under the session lock. */
+    internal suspend fun submitTavernPage(expected: Conversation, source: Uuid,
+        mutation: me.rerere.rikkahub.data.rp.TavernPageMutation?, text: String?, signed: Boolean, revision: Long): Boolean {
+        val session = sessionManager.get(expected.id) ?: return false
+        val permission = TavernHelperPlugin.Snapshot(true, revision)
+        val prefs = TavernHelperPlugin.preferences(context)
+        fun permitted() = permission.permits(TavernHelperPlugin.read(prefs))
+        fun admissible(current: Conversation, basis: Conversation) = permitted() && current.matchesTavernPage(basis, source) &&
+            session.canStartNextTurn && session.submittingMessage == null && session.inbox.state.value.messages.isEmpty() &&
+            session.duplexUnread.value.isEmpty() && current.currentMessages.lastOrNull()?.rpMvuPendingFrom == null && (text == null || text.isNotBlank() && text.length <= 4096 &&
+                !text.trimStart().startsWith("/") && !text.contains('\u0000'))
+        // No suspend call holds the Java monitor or the plugin monitor. The event mutex keeps
+        // registered script updates from racing a reviewed page schema check.
+        return session.tavernEventMutex.withLock {
+            if (!synchronized(session) { admissible(session.state.value, expected) }) return@withLock false
+            var reviewed = mutation
+            if (mutation?.statData != null) {
+                val rp = expected.config?.rp ?: return@withLock false
+                val selected = rp.tavernHistory(expected.currentMessages)
+                val data = RpMvu.replay(rp, expected.currentMessages)
+                val proposed = mutation.statData
+                val state = rp.tavernState(expected.currentMessages)
+                val runtimeConfig = rp.copy(extensions = rp.extensions.copy(tavernRuntimeState = state.copy(
+                    variables = state.variables.toMutableMap().apply {
+                        mutation.chat?.let { put("chat", it) }; mutation.message?.let { put("message:$source", it) }
+                    }
+                )))
+                val snapshots = selected.messages.indices.toList().takeLast(128).mapNotNull { i ->
+                    data.dataAtFloor(selected.sourceIndices[i])?.let { selected.messages[i].id to it }
+                }.toMap().toMutableMap()
+                snapshots[source.toString()] = kotlinx.serialization.json.JsonObject(data.currentData +
+                    mapOf("stat_data" to proposed, "display_data" to proposed))
+                val normalized = try {
+                    if (rp.enabledTavernScripts().isEmpty()) proposed.also { RpMvu.validateInteractiveState(rp,it) }
+                    else {
+                        val validation = TavernRuntime.dispatch(runtimeConfig, selected.messages, TavernRuntime.MVU_PAGE_VALIDATE,
+                            mvuData = snapshots, nativeWritableId = source.toString(), pluginAvailable = ::permitted)
+                        if (validation.errors.isNotEmpty() || validation.mvuAborted) return@withLock false
+                        validation.nativeMvuState ?: return@withLock false
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { return@withLock false }
+                reviewed = mutation.copy(statData = normalized)
+            }
+            if (reviewed == null) {
+                return@withLock TavernHelperPlugin.commitIfCurrent(context, permission) {
+                    synchronized(session) {
+                        if (!admissible(session.state.value, expected)) false
+                        else if (text == null) true else sendStoryChoice(expected.id, source, text, signed)
+                    }
+                } ?: false
+            }
+            var committedBasis: Conversation? = null
+            val candidate = requireNotNull(reviewed)
+            try {
+                // Recheck exact selected history, plugin revision, idle state at durable admission.
+                // commitRpDraft fences competing work and publishes only after Room succeeds.
+                session.commitRpDraft { current ->
+                    check(admissible(current, expected)) { "Page target changed before save" }
+                    current.applyTavernPageMutation(source, candidate).also { committedBasis = it }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { return@withLock false }
+            if (text == null) return@withLock true
+            val basis = committedBasis ?: return@withLock false
+            TavernHelperPlugin.commitIfCurrent(context, permission) {
+                synchronized(session) {
+                    if (!admissible(session.state.value, basis)) false
+                    else sendStoryChoice(expected.id, source, text, signed)
+                }
+            } ?: false
+        }
+    }
+
+    fun sendStoryChoice(conversationId: Uuid, source: Uuid, text: String, signed: Boolean, nativeBranch: List<Uuid>? = null): Boolean {
         val session = sessionManager.get(conversationId) ?: return false
         synchronized(session) {
             val current = session.state.value
@@ -721,8 +957,13 @@ class ChatService internal constructor(
                 session.inbox.state.value.messages.isNotEmpty() || current.isAwaitingToolApproval ||
                 text.isBlank() || text.length > 4200
             ) return false
+            if (nativeBranch != null && (signed || session.duplexUnread.value.isNotEmpty() ||
+                !RpNativeStory.accepts(current.config?.rp, current.currentMessages, nativeBranch, text))
+            ) return false
+            ProactiveScheduler.input(conversationId)
             session.inbox.resume()
-            session.inbox.enqueue(listOf(UIMessagePart.Text(text)), storySource = source, asCharacter = signed)
+            session.inbox.enqueue(listOf(UIMessagePart.Text(text)), storySource = source, asCharacter = signed,
+                nativeBranch = nativeBranch)
             return dispatchInbox(conversationId) != null
         }
     }
@@ -755,15 +996,10 @@ class ChatService internal constructor(
                 // The job is not the model job, so stopping the latter cannot discard the user's sent input.
                 appScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
-                        val accepted = session.tavernEventMutex.withLock {
-                            session.appendDuplexInput(incarnation, message, answer) {
-                                sessionManager.get(conversationId) === session
-                            }.also { accepted ->
-                                if (accepted) {
-                                    composerDraftStore.completeSubmission(conversationId, message.id)
-                                    dispatchTavernEventLocked(session, TavernRuntime.MESSAGE_SENT, message.id)
-                                }
-                            }
+                        val accepted = session.appendDuplexSubmission(incarnation, message, answer,
+                            authorized = { sessionManager.get(conversationId) === session }) {
+                            composerDraftStore.completeSubmission(conversationId, message.id)
+                            dispatchTavernEventLocked(session, TavernRuntime.MESSAGE_SENT, message.id)
                         }
                         if (accepted) dispatchInbox(conversationId)
                         else composerDraftStore.failSubmission(conversationId, message.id)
@@ -844,6 +1080,37 @@ class ChatService internal constructor(
         }
     }
 
+    /** A selected completed pending floor may be retried before the next model turn. Revoked
+     * scripts never run and their pending model blocks remain inert. Older forks are not edited. */
+    private suspend fun recoverPendingTavernMvu(session: ConversationSession, strict: Boolean): Boolean {
+        val snapshot = session.state.value
+        val messages = snapshot.currentMessages
+        val pending = messages.indexOfLast { it.rpMvuPendingFrom != null }
+        if (pending < 0) return true
+        val floor = messages[pending]
+        if (messages.drop(pending+1).any { it.role == MessageRole.ASSISTANT && !it.isSynthetic }) {
+            addError(IllegalStateException("Earlier MVU updates remain pending; select or fork that floor to retry. They have not been applied."), session.id)
+            return true
+        }
+        if (!TavernHelperPlugin.snapshot(context).enabled || snapshot.config?.rp?.enabledTavernScripts().orEmpty().isEmpty()) {
+            addError(IllegalStateException("MVU updates await approved Helper scripts. They will not be applied without validation; re-enable and retry this floor or continue with the prior state."), session.id)
+            return true
+        }
+        dispatchTavernEvent(session, TavernRuntime.MESSAGE_RECEIVED, floor.id)
+        val remains = session.state.value.currentMessages.firstOrNull { it.id == floor.id }?.rpMvuPendingFrom != null
+        if (remains) {
+            addError(IllegalStateException("MVU update has not been saved. Retry this selected floor; its unvalidated changes are not active."), session.id)
+            return !strict
+        }
+        return true
+    }
+
+    internal suspend fun retryPendingTavernMvu(conversationId: Uuid, source: Uuid): Boolean =
+        withLoadedSession(conversationId, createIfMissing = false) { session ->
+            if (session.getJob() != null || session.state.value.currentMessages.lastOrNull()?.id != source) return@withLoadedSession false
+            recoverPendingTavernMvu(session, strict = true) && session.state.value.currentMessages.lastOrNull()?.rpMvuPendingFrom == null
+        }
+
     private fun sendQueuedMessage(session: ConversationSession, queued: QueuedMessage): Job {
         val conversationId = session.id
         // 新消息开始初始化前就清掉旧回复，初始化失败或任务启动前取消也不能留下旧预览。
@@ -854,6 +1121,15 @@ class ChatService internal constructor(
         ) {
             try {
                 ensureInitialized(session)
+                check(recoverPendingTavernMvu(session, strict = true)) { "Pending MVU update could not be saved; input remains retryable" }
+                // A delayed composer retry may have queued while the first write was still in flight.
+                // Resolve it before consuming notices, interrupting tools or launching another request.
+                if (session.state.value.getMessageNodeByMessageId(queued.id) != null) {
+                    session.flush()
+                    composerDraftStore.completeSubmission(conversationId, queued.id)
+                    queued.reply?.complete(null)
+                    return@launchGenerationJob
+                }
                 finishInterruptedPendingTools(session)
 
                 val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
@@ -866,6 +1142,12 @@ class ChatService internal constructor(
                 // 不回复时留在收件箱，这一轮结束后单独开一轮
                 val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
                 session.update {
+                    queued.nativeBranch?.let { branch ->
+                        val option = (processedContent.singleOrNull() as? UIMessagePart.Text)?.text.orEmpty()
+                        check(!it.isAwaitingToolApproval && !queued.asCharacter &&
+                            RpNativeStory.accepts(it.config?.rp, it.currentMessages, branch, option)
+                        ) { "剧情已切换，请重新选择" }
+                    }
                     if (queued.storySource != null) check(it.config?.rp?.enabled == true &&
                         it.currentMessages.lastOrNull()?.id == queued.storySource) { "剧情已切换，请重新选择" }
                     it.copy(
@@ -903,7 +1185,7 @@ class ChatService internal constructor(
                 if (queued.reply == null) _generationDoneFlow.emit(conversationId)
             } catch (e: Exception) {
                 queued.reply?.completeExceptionally(e)
-                e.printStackTrace()
+                Log.w(TAG, chatDiagnostic("sendQueued", e))
                 reportFailure(session, e, R.string.error_title_send_message)
             }
         }
@@ -940,6 +1222,7 @@ class ChatService internal constructor(
                 )
                 // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知
                 if (session.state.value.isAwaitingToolApproval) return@launchGenerationJob
+                if (!recoverPendingTavernMvu(session, strict = true)) return@launchGenerationJob
                 val notices = session.inbox.takeNotices()
                 if (notices.isEmpty()) return@launchGenerationJob
                 // 存成 user 节点：重新生成和分支都和普通消息一样
@@ -948,7 +1231,7 @@ class ChatService internal constructor(
                 runTurn(session)
                 _generationDoneFlow.emit(conversationId)
             } catch (e: NotFoundException) {
-                Log.w(TAG, "sendQueuedNotices: conversation $conversationId not found, dropping notices")
+                Log.w(TAG, "sendQueuedNotices: conversation not found, dropping notices")
                 session.inbox.takeNotices()
             } catch (e: Exception) {
                 reportFailure(session, e, R.string.error_title_generation)
@@ -971,30 +1254,55 @@ class ChatService internal constructor(
     // ---- 重新生成消息 ----
 
     /** 重新生成用户消息时去掉它之后的节点再回复；重新生成助手消息时在它的节点上新开一个分支 */
-    fun regenerateAtMessage(conversationId: Uuid, messageId: Uuid) {
+    internal suspend fun discuss(expected: Conversation, request: me.rerere.rikkahub.data.rp.RpDiscussion.Request): String {
+        val settings = settingsStore.awaitLoaded()
+        val session = sessionManager.get(expected.id) ?: error("会话已关闭")
+        fun current() = session.state.value == expected && session.getJob() == null
+        check(current()) { "会话已更改" }
+        return requestFactory.discuss(settings, expected, request).also {
+            check(current()) { "会话已更改" }
+        }
+    }
+
+    internal suspend fun previewRewrite(expected: Conversation, message: UIMessage, seed: Int?): String {
+        val node = requireNotNull(expected.getMessageNodeByMessageId(message.id))
+        require(expected.config?.rp?.enabled == true && node.currentMessage == message)
+        val snapshot = expected.withoutUnresumableToolCalls(expected.messageNodes.indexOf(node))
+        val prefix = replyTargetOf(snapshot, node.id).history
+        val turn = requestFactory.createContext(settingsStore.awaitLoaded(), snapshot, prefix, seed, worldTrigger = "regenerate")
+        return requestFactory.previewRewrite(turn, prefix).joinToString("\n\n") { "${it.role}\n${it.toText()}" }
+    }
+
+    fun regenerateAtMessage(conversationId: Uuid, messageId: Uuid) =
+        regenerateAtMessage(conversationId, messageId, null, null)
+
+    internal fun regenerateAtMessage(conversationId: Uuid, messageId: Uuid, expected: Conversation?, seed: Int?) {
         ProactiveScheduler.input(conversationId)
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             val previousJob = session.getJob()
+            if (expected != null && (previousJob != null || session.state.value != expected)) return
             val job = launchGenerationJob(conversationId = conversationId) {
                 try {
                     previousJob?.join()
                     session.replyMessageId.value = null
                     ensureInitialized(session)
+                    if (expected != null && session.state.value != expected) return@launchGenerationJob
                     val node = session.state.value.getMessageNodeByMessageId(messageId)
                         ?: return@launchGenerationJob
 
+                    // Regenerate the selected candidate, never delete the conversation suffix.
+                    if (node.currentMessage.id != messageId) return@launchGenerationJob
                     if (node.role == MessageRole.USER) {
-                        session.tryUpdate { conversation ->
-                            val index = conversation.messageNodes.indexOfFirst { it.id == node.id }
-                            // 查找之后这条消息被删掉了
-                            if (index == -1) return@tryUpdate null
-                            conversation.copy(messageNodes = conversation.messageNodes.take(index + 1))
-                        } ?: return@launchGenerationJob
-                        session.flush()
-                        runTurn(session)
+                        val snapshot = session.state.value
+                        val index = snapshot.messageNodes.indexOfFirst { it.id == node.id }
+                        if (index < 0) return@launchGenerationJob
+                        val next = snapshot.messageNodes.getOrNull(index + 1)
+                        if (next == null) runTurn(session)
+                        else if (next.role == MessageRole.ASSISTANT) runTurn(session, regenerateNodeId = next.id)
+                        else error("该用户消息后没有可替换的助手回复；请从此处创建分支，不会删除后续消息")
                     } else {
-                        runTurn(session, regenerateNodeId = node.id)
+                        runTurn(session, regenerateNodeId = node.id, rewrite = expected, macroSeed = seed)
                     }
 
                     _generationDoneFlow.emit(conversationId)
@@ -1015,10 +1323,16 @@ class ChatService internal constructor(
         approved: Boolean,
         reason: String = "",
         answer: String? = null,
+        displayed: Conversation? = null,
     ) {
-        ProactiveScheduler.input(conversationId)
+        if (displayed != null && displayed.id != conversationId) return
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
+            val snapshot = displayed ?: session.state.value.takeIf { session.isInitialized }
+            val expected = snapshot?.pendingCall(toolCallId)
+            if (snapshot != null && expected == null) return
+            if (session.isInitialized && session.state.value.pendingCall(toolCallId) != expected) return
+            ProactiveScheduler.input(conversationId)
             val previousJob = session.getJob()
 
             val hasOtherPendingTools = session.state.value.currentMessages.any { message ->
@@ -1032,13 +1346,29 @@ class ChatService internal constructor(
                 try {
                     afterPreviousGeneration(previousJob) {
                         ensureInitialized(session)
+                        val target = expected ?: session.state.value.pendingCall(toolCallId)
+                            ?: return@afterPreviousGeneration
                         val updated = session.tryUpdate { latest ->
-                            val draft = latest.currentMessages.asSequence()
-                                .flatMap { it.getTools().asSequence() }
-                                .firstOrNull {
-                                    it.isPending && it.toolCallId == toolCallId && it.toolName == DEFAULT_MODEL_DRAFT_TOOL
-                                }
+                            // Validate the currently selected pending call again after the previous
+                            // generation finishes. A stale form must not send answers after revocation.
+                            if (latest.pendingCall(toolCallId) != target) return@tryUpdate null
+                            val selected = target.tool
+                            val allowedStoryApproval = if (!latest.isolatedStory) true else {
+                                val model = settingsStore.settingsFlow.value.getChatModelOf(latest)
+                                model != null && me.rerere.rikkahub.data.ai.isolatedTools(
+                                    latest, model, settingsStore.settingsFlow.value.getAssistantOf(latest),
+                                )
+                                    .any { it.name == selected.toolName } &&
+                                    selected.toolName == me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME
+                            }
+                            if (answer != null && selected.toolName != me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME) {
+                                return@tryUpdate null
+                            }
+                            if (approved && answer == null && selected.toolName ==
+                                me.rerere.rikkahub.data.ai.tools.local.ASK_USER_TOOL_NAME) return@tryUpdate null
+                            val draft = selected.takeIf { it.toolName == DEFAULT_MODEL_DRAFT_TOOL }
                             val newApprovalState = when {
+                                !allowedStoryApproval -> ToolApprovalState.Denied("Story authorization withdrawn or unavailable")
                                 draft != null && approved -> {
                                     if (!modelConfigurationTools.acceptApproval(conversationId, draft, reason)) {
                                         return@tryUpdate null
@@ -1058,23 +1388,10 @@ class ChatService internal constructor(
                         // New input may already be durably visible below it. Keep that suffix
                         // outside the provider's tool call/result continuation, even on restart.
                         if (!updated.isAwaitingToolApproval) {
-                            val resumeNode = updated.messageNodes.lastOrNull { node ->
-                                node.currentMessage.getTools().any { it.toolCallId == toolCallId }
-                            }
-                            val resumeIndex = updated.messageNodes.indexOfLast { it.id == resumeNode?.id }
-                            if (resumeIndex >= 0) {
-                                val suffix = updated.currentMessages.drop(resumeIndex + 1)
-                                    .filter { it.role == MessageRole.USER && !it.isSynthetic }.map { it.id }
-                                // In a live session the set already distinguishes send-only input.
-                                // After process restart, recover the persisted user suffix.
-                                val restored = suffix - session.duplexInputKnown.value
-                                if (restored.isNotEmpty()) {
-                                    session.duplexUnread.update { it + restored }
-                                }
-                            }
-                            if (duplexOptions(session) != null && resumeNode != null) {
-                                runDuplex(session, resumeNode.id)
-                            } else runTurn(session, resumeNodeId = resumeNode?.id)
+                            session.restoreDuplexApprovalSuffix(target.nodeId)
+                            if (duplexOptions(session) != null || session.duplexUnread.value.isNotEmpty()) {
+                                runDuplex(session, target.nodeId)
+                            } else runTurn(session, resumeNodeId = target.nodeId)
                         }
 
                         _generationDoneFlow.emit(conversationId)
@@ -1090,17 +1407,36 @@ class ChatService internal constructor(
 
     // ---- 生成回复 ----
 
+    private fun Conversation.commitPresetMacroReply(
+        transaction: me.rerere.rikkahub.data.rp.RpPresetMacroTransaction?,
+        firstReplyId: Uuid,
+        finalReplyId: Uuid = firstReplyId,
+    ): Conversation {
+        val snapshot = config ?: return this
+        val rp = transaction?.completedConfig(snapshot.rp, currentMessages, firstReplyId, finalReplyId) ?: return this
+        return if (rp == snapshot.rp) this else copy(config = snapshot.copy(rp = rp))
+    }
+
     private suspend fun deliverSequence(
         session: ConversationSession,
         node: Uuid,
         raw: UIMessage,
         options: MessageDeliveryOptions,
+        transaction: me.rerere.rikkahub.data.rp.RpPresetMacroTransaction? = null,
+        lease: GenerationReplyLease,
+        epoch: Long,
     ) {
-        currentCoroutineContext().ensureActive()
-        val (first, rest) = raw.sequenceParts(options.maxBubbles, false)
-        session.update {
-            it.upsertMessage(node, if (rest.isEmpty()) first else first.copy(sequenceId = raw.id, rpMvuUpdates = emptyList()))
+        val caller = currentCoroutineContext()
+        caller.ensureActive()
+        val (first, rest) = raw.copy(rpPresetMacroPending = null).sequenceParts(options.maxBubbles, false)
+        val initialDelivery = session.update {
+            caller.ensureActive()
+            if (!session.ownsGeneration(epoch)) throw CancellationException("Generation superseded")
+            val updated = lease.write(it, if (rest.isEmpty()) first else first.copy(sequenceId = raw.id, rpMvuUpdates = emptyList(), rpMvuPendingFrom = null))
+                ?: throw CancellationException("回复候选或所选分支已改变，不覆盖现有消息")
+            if (rest.isEmpty()) updated.commitPresetMacroReply(transaction, first.id) else updated
         }
+        var expectedHistory = initialDelivery.currentMessages
         session.flush()
         session.tavernCompletedReplyId = first.id
         dispatchTavernEvent(session, TavernRuntime.MESSAGE_RECEIVED, first.id)
@@ -1118,10 +1454,19 @@ class ChatService internal constructor(
             val next = UIMessage.assistant(body).copy(
                 modelId = raw.modelId, sequenceId = raw.id, storySources = raw.storySources,
                 rpMvuUpdates = if (!stillEnabled || index == rest.lastIndex) raw.rpMvuUpdates else emptyList(),
+                rpMvuPendingFrom = if (!stillEnabled || index == rest.lastIndex) raw.rpMvuPendingFrom else null,
             )
             val added = session.tryUpdate { latest ->
-                if (latest.currentMessages.lastOrNull()?.id != previous) null else latest.upsertMessage(next.id, next)
+                caller.ensureActive()
+            if (!session.ownsGeneration(epoch)) throw CancellationException("Generation superseded")
+                if (latest.currentMessages.lastOrNull()?.id != previous ||
+                    !sameSelectedReplyHistory(expectedHistory, latest.currentMessages)) null else {
+                    val updated = latest.upsertMessage(next.id, next)
+                    if (!stillEnabled || index == rest.lastIndex)
+                        updated.commitPresetMacroReply(transaction, first.id, next.id) else updated
+                }
             } ?: break
+            expectedHistory = added.currentMessages
             previous = added.currentMessages.last().id
             session.replyMessageId.value = previous
             session.flush()
@@ -1138,9 +1483,21 @@ class ChatService internal constructor(
         var resumeAfterToolMessageId: Uuid? = null
         var followups = 0
         var last: TurnResult = TurnResult.Failed
+        var ordinaryFallback = false
         try {
             while (true) {
-                val delivery = duplexOptions(session) ?: return if (last == TurnResult.Failed) runTurn(session, resumeNodeId = resumeNodeId) else last
+                val delivery = duplexOptions(session)
+                // If realtime is turned off, keep any committed input and completed tool
+                // results. Finish an approved original batch with a boundary even if the
+                // mode was disabled during approval; then use ordinary queued generation.
+                if (delivery == null && (resumeNodeId == null || session.duplexUnread.value.isEmpty())) {
+                    if (last == TurnResult.Failed || resumeAfterToolMessageId != null || session.duplexUnread.value.isNotEmpty()) {
+                        ordinaryFallback = true
+                        session.duplexRunning = false
+                        last = runTurn(session, resumeNodeId = resumeNodeId, protectedHandoff = resumeAfterToolMessageId)
+                    }
+                    return last
+                }
                 val step = DuplexStep()
                 step.resumeAfterToolMessageId = resumeAfterToolMessageId
                 last = runTurn(session, duplex = step, resumeNodeId = resumeNodeId)
@@ -1167,7 +1524,7 @@ class ChatService internal constructor(
                     continue
                 }
                 // Older explicitly queued messages are dispatched in FIFO order before optional waiting.
-                if (session.inbox.state.value.messages.isNotEmpty()) return last
+                if (delivery == null || session.inbox.state.value.messages.isNotEmpty()) return last
                 val naturalFollowup = step.next.delayMillis != null && followups < delivery.maxBubbles - 1
                 val waitMillis = if (naturalFollowup) step.next.delayMillis?.takeIf { it > 0L } ?: delivery.delayMs()
                     else delivery.realtimeWaitSeconds.coerceIn(0, 120) * 1_000L
@@ -1198,7 +1555,7 @@ class ChatService internal constructor(
         } finally {
             session.duplexRunning = false
             session.processingStatus.value = null
-            if (currentCoroutineContext().isActive && (last as? TurnResult.Finished)?.reason == AgentFinishReason.Completed) {
+            if (!ordinaryFallback && currentCoroutineContext().isActive && (last as? TurnResult.Finished)?.reason == AgentFinishReason.Completed) {
                 sessionManager.launchWithSession(session.id) { generateTitle(session.id) }
                 sessionManager.launchWithSession(session.id) { generateSuggestion(session.id) }
                 if (settingsStore.settingsFlow.value.getAssistantOf(session.state.value).enableMemory) {
@@ -1221,8 +1578,12 @@ class ChatService internal constructor(
         regenerateNodeId: Uuid? = null,
         duplex: DuplexStep? = null,
         resumeNodeId: Uuid? = null,
+        rewrite: Conversation? = null,
+        macroSeed: Int? = null,
+        protectedHandoff: Uuid? = null,
     ): TurnResult {
         val conversationId = session.id
+        val generationEpoch = session.generationEpoch()
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
         session.replyMessageId.value = null
         session.tavernCompletedReplyId = null
@@ -1233,6 +1594,7 @@ class ChatService internal constructor(
             // 清掉上一轮的建议；没法继续执行的工具调用发给模型会被拒绝，先去掉。
             // 重新生成时只清理要发给模型的节点，被重新生成的节点保持原样，旧回复留作分支
             val conversation = session.tavernEventMutex.withLock { session.update { latest ->
+                check(rewrite == null || latest == rewrite) { "分支已更改，请重新选择回复" }
                 val untilNode = regenerateNodeId
                     ?.let { nodeId -> latest.messageNodes.indexOfFirst { it.id == nodeId } }
                     ?.takeIf { it != -1 }
@@ -1256,7 +1618,18 @@ class ChatService internal constructor(
             val canCompress = duplex == null && (regenerateNodeId == null || conversation.messageNodes.lastOrNull()?.id == regenerateNodeId) &&
                 (resumeNodeId == null || conversation.messageNodes.lastOrNull()?.id == resumeNodeId)
 
-            val turn = requestFactory.createContext(settings, conversation, sourceMessages = target.history)
+            // Only the selected rewrite owns this sequence of node lists. A late delta must
+            // never recreate a removed node or select itself after a branch change.
+            var expectedNodes = conversation.messageNodes
+            val generationContext = currentCoroutineContext()
+            val generationIncarnation = session.incarnation
+
+            val turn = requestFactory.createContext(settings, conversation, sourceMessages = target.history, rpMacroSeed = macroSeed,
+                worldTrigger = if (regenerateNodeId != null) "regenerate" else "normal")
+            // Only this real logical generation owns a transaction. Explicit approval
+            // resume may hydrate a pending baseline on the original reply variant.
+            if (turn.rp.enabled) turn.presetMacroTransaction = me.rerere.rikkahub.data.rp.RpPresetMacroTransaction(
+                turn.rp, target.history, target.continuedMessageId, macroSeed, resumeNodeId != null)
             senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
@@ -1265,7 +1638,7 @@ class ChatService internal constructor(
             warnIfToolsUnavailable(turn, conversationId)
 
             val options = turn.assistant.messageDelivery
-            val sequence = duplex == null && options.enabled(turn.rp.enabled || conversation.isolatedStory) &&
+            val sequence = duplex == null && options.enabled(turn.rp.enabled || conversation.isolatedStory, turn.model.persistentReasoning) &&
                 canCompress && target.continuedMessageId == null
             var finishReason: AgentFinishReason? = null
             // 上一段是压缩后新开的；摘要加系统提示词本身就超过阈值时再压也没用，这一轮不再压缩
@@ -1276,6 +1649,23 @@ class ChatService internal constructor(
                 while (true) {
                     val replyNodeId = target.nodeId
                     val freshReply = afterCompression
+                    val lease = GenerationReplyLease(if (afterCompression) session.state.value else conversation, replyNodeId, target.history,
+                        target.continuedMessageId, duplex != null, anchorNodeId)
+                    fun Conversation.applyReply(reply: UIMessage): Conversation {
+                        generationContext.ensureActive()
+                        if (session.incarnation != generationIncarnation || !session.ownsGeneration(generationEpoch) ||
+                            rewrite != null && replyNodeId == regenerateNodeId &&
+                            (messageNodes != expectedNodes || config != conversation.config)) {
+                            throw CancellationException("生成期间分支或配置已改变")
+                        }
+                        val saved = if (rewrite != null && replyNodeId == regenerateNodeId)
+                            reply.copy(rpMacroSeed = macroSeed) else reply
+                        return (lease.write(this, saved)
+                            ?: throw CancellationException("回复候选或所选分支已改变，不覆盖现有消息")).also {
+                            if (rewrite != null && replyNodeId == regenerateNodeId) expectedNodes = it.messageNodes
+                        }
+                    }
+                    turn.presetMacroTransaction?.beginAttempt(target.history, target.continuedMessageId)
                     val (request, hooks) = requestFactory.createAgent(
                         turn = turn,
                         messages = target.history,
@@ -1283,13 +1673,12 @@ class ChatService internal constructor(
                         takePendingParts = session.inbox::takeNotices,
                         freshReply = target.fresh,
                         sequenceInstruction = if (duplex != null) DuplexStep.INSTRUCTION else if (sequence) options.instruction() else "",
-                        protectedHistoryFrom = duplex?.resumeAfterToolMessageId,
+                        protectedHistoryFrom = protectedDuplexHistoryFrom(target.history, session.duplexUnread.value,
+                            duplex?.resumeAfterToolMessageId ?: protectedHandoff),
                         pauseAfterTools = pause@{ message ->
                             // This hook runs only after every tool in the current model-issued
                             // batch has a result. Never send half a call batch or replay a tool.
-                            if (duplex != null && duplex.hasIncomingInput(
-                                    session.duplexUnread.value, session.state.value.currentMessages)) {
-                                duplex.yieldedToolMessageId = message.id
+                            if (duplex != null && session.pauseDuplexAtToolBoundary(duplex, message)) {
                                 return@pause true
                             }
                             if (!canCompress || compressionUseless) return@pause false
@@ -1305,6 +1694,7 @@ class ChatService internal constructor(
                     )
                     finishReason = null
                     runAgent(request, hooks).flowOn(Dispatchers.IO).collect { event ->
+                        generationContext.ensureActive()
                         when (event) {
                             is AgentEvent.MessageUpdated -> {
                                 // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
@@ -1318,14 +1708,16 @@ class ChatService internal constructor(
                                 // was appended before the first visible delta. This is a UI snapshot,
                                 // not an insertion into the agent's immutable request history.
                                 if (preview != null) {
+                                    val saved = preview.copy(rpPresetMacroPending = turn.presetMacroTransaction?.pending(),
+                                        rpMacroSeed = turn.presetMacroTransaction?.seed ?: preview.rpMacroSeed)
                                     session.update { latest ->
-                                        if (duplex != null) latest.upsertDuplexReply(replyNodeId, anchorNodeId, preview)
-                                        else latest.upsertMessage(replyNodeId, preview)
+                                        latest.applyReply(saved)
                                     }
                                     session.replyMessageId.value = preview.id
                                     appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, preview, senderName))
                                 } else if (duplex != null) {
-                                    session.update { it.removeDuplexPreview(replyNodeId, event.message.id) }
+                                    session.update { latest -> lease.removePreview(latest, event.message.id)
+                                        ?: throw CancellationException("所选分支已改变") }
                                     session.replyMessageId.value = null
                                 }
                                 // 平时等这一轮结束才落库，中途进程崩溃或被杀时整轮的操作都没了 (#2377)。
@@ -1344,26 +1736,30 @@ class ChatService internal constructor(
                             }
 
                             is AgentEvent.Finished -> {
-                                Log.i(TAG, "runTurn: finished (${event.reason})")
+                                Log.i(TAG, "runTurn: finished (${event.reason.javaClass.simpleName})")
                                 finishReason = event.reason
                                 val liveRp = session.state.value.config?.rp?.takeIf { it.enabled && turn.rp.enabled } ?: RpConfig()
                                 if (duplex != null && event.reason == AgentFinishReason.Completed) {
                                     val delivery = parseDuplexMessage(event.message)
                                     duplex.next = delivery.next
                                     delivery.message?.let { message ->
-                                        val completed = RpMvu.complete(liveRp, message)
-                                        session.update { it.upsertDuplexReply(replyNodeId, anchorNodeId, completed) }
+                                        val completed = completeRpMvu(liveRp, message.copy(rpPresetMacroPending = null, rpMacroSeed = turn.presetMacroTransaction?.seed ?: message.rpMacroSeed))
+                                        session.update { it.applyReply(completed)
+                                            .commitPresetMacroReply(turn.presetMacroTransaction, completed.id) }
                                         session.replyMessageId.value = completed.id
                                         session.flush()
                                         session.tavernCompletedReplyId = completed.id
                                         dispatchTavernEvent(session, TavernRuntime.MESSAGE_RECEIVED, completed.id)
                                         appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, completed, senderName))
                                     } ?: run {
-                                        session.update { it.removeDuplexPreview(replyNodeId, event.message.id) }
+                                        session.update { latest -> lease.removePreview(latest, event.message.id)
+                                            ?: throw CancellationException("所选分支已改变") }
                                         session.replyMessageId.value = null
                                     }
                                 } else if (sequence && event.reason == AgentFinishReason.Completed) {
-                                    deliverSequence(session, replyNodeId, RpMvu.complete(liveRp, event.message), options)
+                                    deliverSequence(session, replyNodeId, completeRpMvu(liveRp, event.message.copy(
+                                        rpMacroSeed = turn.presetMacroTransaction?.seed ?: event.message.rpMacroSeed)), options,
+                                        turn.presetMacroTransaction, lease, generationEpoch)
                                 } else if (sequence || duplex != null) {
                                     // Never move an approval node below already-sent user messages.
                                     // Approval resumption targets its original node explicitly.
@@ -1374,13 +1770,17 @@ class ChatService internal constructor(
                                             ) parseDuplexMessage(event.message).message
                                             else previewDuplexMessage(event.message)
                                             visible?.let {
-                                                latest.upsertDuplexReply(replyNodeId, anchorNodeId, it)
-                                            } ?: latest.removeDuplexPreview(replyNodeId, event.message.id)
-                                        } else latest.upsertMessage(replyNodeId, event.message)
+                                                latest.applyReply(it.copy(rpPresetMacroPending = turn.presetMacroTransaction?.pending()))
+                                            } ?: (lease.removePreview(latest, event.message.id)
+                                                ?: throw CancellationException("所选分支已改变"))
+                                        } else latest.applyReply(
+                                            event.message.copy(rpPresetMacroPending = turn.presetMacroTransaction?.pending()))
                                     }
                                 } else if (event.reason == AgentFinishReason.Completed) {
-                                    val completed = RpMvu.complete(liveRp, event.message.withoutBubbleEnvelope())
-                                    session.update { it.upsertMessage(replyNodeId, completed) }
+                                    val completed = completeRpMvu(liveRp, event.message.withoutBubbleEnvelope().copy(rpPresetMacroPending = null,
+                                        rpMacroSeed = turn.presetMacroTransaction?.seed ?: event.message.rpMacroSeed))
+                                    session.update { it.applyReply(completed)
+                                        .commitPresetMacroReply(turn.presetMacroTransaction, completed.id) }
                                     if (liveRp.enabled) {
                                         session.tavernCompletedReplyId = completed.id
                                         session.flush()
@@ -1399,22 +1799,27 @@ class ChatService internal constructor(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    session.processingStatus.value = null
-                    // 可能被取消了，或者意外结束，兜底保存
-                    val finished = session.finishGeneration()
-                    // 生成结束：取消 Live Update 通知，后台时发送完成通知
-                    appEventBus.emit(
-                        AppEvent.ChatGenerationEnded(
-                            conversationId = conversationId,
-                            senderName = senderName,
-                            contentPreview = finished.currentMessages.lastOrNull()
-                                ?.toText()?.take(50)?.trim() ?: "",
+                    if (!session.ownsGeneration(generationEpoch)) {
+                        // Flush reads the latest session snapshot under its write lock.
+                        // An obsolete job must not finish or reset a successor's UI.
+                        session.flush()
+                    } else {
+                        session.processingStatus.value = null
+                        val finished = session.finishGeneration(generationEpoch, session.replyMessageId.value)
+                        if (session.ownsGeneration(generationEpoch)) appEventBus.emit(
+                            AppEvent.ChatGenerationEnded(
+                                conversationId = conversationId,
+                                senderName = senderName,
+                                contentPreview = finished.currentMessages.lastOrNull()
+                                    ?.toText()?.take(50)?.trim() ?: "",
+                            )
                         )
-                    )
+                    }
                 }
             }
 
             val reason = checkNotNull(finishReason)
+            if (!session.ownsGeneration(generationEpoch)) throw CancellationException("Generation superseded")
             if (duplex == null && reason == AgentFinishReason.Completed) {
                 // Normal-mode fallback (including approval resumption) acknowledges only
                 // the user IDs in its actual immutable snapshot, never the tail that came later.
@@ -1429,9 +1834,11 @@ class ChatService internal constructor(
             }
             return TurnResult.Finished(reason)
         } catch (e: CancellationException) {
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            if (session.ownsGeneration(generationEpoch))
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             throw e
         } catch (e: InvalidMcpServerNamesException) {
+            if (!session.ownsGeneration(generationEpoch)) throw CancellationException("Generation superseded")
             session.inbox.pause()
             addError(
                 error = IllegalStateException(
@@ -1441,22 +1848,24 @@ class ChatService internal constructor(
             )
             return TurnResult.Failed
         } catch (e: Exception) {
+            if (!session.ownsGeneration(generationEpoch)) throw CancellationException("Generation superseded")
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             session.inbox.pause()
-            e.printStackTrace()
+            val diagnostic = chatDiagnostic("runTurn", e)
+            Log.w(TAG, diagnostic)
             addError(e, conversationId, title = context.getString(R.string.error_title_generation))
-            Logging.log(TAG, "runTurn: $e")
-            Logging.log(TAG, e.stackTraceToString())
+            Logging.log(TAG, diagnostic)
             return TurnResult.Failed
         } catch (e: OutOfMemoryError) {
+            if (!session.ownsGeneration(generationEpoch)) throw CancellationException("Generation superseded")
             // 组装请求体时一次性分配上百 MB（多张大图的 base64）会 OOM。它不是 Exception，
             // 不接住就只会落到 AppScope 打日志，界面看不到任何错误 (#2365)。
             // 抛出后那块大分配已随栈展开释放，可以继续运行
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
             session.inbox.pause()
-            Log.e(TAG, "runTurn: out of memory", e)
-            Logging.log(TAG, "runTurn: $e")
+            Log.e(TAG, chatDiagnostic("runTurn: out of memory", e))
+            Logging.log(TAG, chatDiagnostic("runTurn", e))
             addError(
                 IllegalStateException(
                     "Out of memory while building the request. The conversation likely contains too many " +
@@ -1477,7 +1886,7 @@ class ChatService internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to save turn checkpoint for ${session.id}", e)
+            Log.w(TAG, chatDiagnostic("Failed to save turn checkpoint", e))
         }
     }
 
@@ -1498,8 +1907,7 @@ class ChatService internal constructor(
     private fun logRetry(attempt: RetryAttempt) {
         Log.w(
             TAG,
-            "Provider connection failed, retrying in ${attempt.delay} (${attempt.retry}/${attempt.maxRetries})",
-            attempt.cause,
+            chatDiagnostic("Provider retry ${attempt.retry}/${attempt.maxRetries} after ${attempt.delay}", attempt.cause),
         )
     }
 
@@ -1544,11 +1952,11 @@ class ChatService internal constructor(
                 // 生成期间会话被删除的话不写入
                 session.updateMetadata(
                     transform = { it.copy(title = title) },
-                    persist = { conversationRepo.updateTitle(conversationId, title) },
+                    persist = { if (session.existsInDatabase) conversationRepo.updateTitle(conversationId, title) },
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
-                it.printStackTrace()
+                Log.w(TAG, chatDiagnostic("generateTitle", it))
                 addError(
                     error = it,
                     conversationId = conversationId,
@@ -1576,11 +1984,11 @@ class ChatService internal constructor(
                 // 只写建议这一列，理由同标题
                 session.updateMetadata(
                     transform = { it.copy(chatSuggestions = suggestions) },
-                    persist = { conversationRepo.updateChatSuggestions(conversationId, suggestions) },
+                    persist = { if (session.existsInDatabase) conversationRepo.updateChatSuggestions(conversationId, suggestions) },
                     expectedIncarnation = incarnation,
                 )
             }.onFailure {
-                it.printStackTrace()
+                Log.w(TAG, chatDiagnostic("generateSuggestions", it))
             }
         }
     }
@@ -1643,7 +2051,7 @@ class ChatService internal constructor(
         check(nodes.drop(index + 1).none { it.currentMessage.isContextCheckpoint }) {
             context.getString(R.string.chat_page_compress_use_latest)
         }
-        val previous = nodes.take(index).indexOfLast { it.currentMessage.isContextCheckpoint }
+        val previous = nodes.take(index).indexOfLast { it.currentMessage.isContextCheckpoint && !it.currentMessage.contextCheckpointStale }
         check(index > previous + 1) { context.getString(R.string.chat_page_compress_nothing_to_compress) }
         check(nodes.subList(previous + 1, index).none { node ->
             node.currentMessage.getTools().any { it.isPending || it.canResumeExecution }
@@ -1673,7 +2081,7 @@ class ChatService internal constructor(
                 settingsStore.settingsFlow.value.getChatModelOf(latest) == turn.model
             ) { context.getString(R.string.chat_page_compress_conversation_changed) }
             val target = latest.messageNodes[index]
-            val replacement = target.currentMessage.copy(parts = listOf(UIMessagePart.Text(summary)), translation = null)
+            val replacement = target.currentMessage.copy(parts = listOf(UIMessagePart.Text(summary)), translation = null, contextCheckpointStale = false)
             latest.copy(messageNodes = latest.messageNodes.toMutableList().also { result ->
                 result[index] = target.copy(messages = target.messages.toMutableList().also {
                     it[target.selectIndex] = replacement
@@ -1707,7 +2115,7 @@ class ChatService internal constructor(
                 clearSuggestions = false,
             ) { result ->
                 result.onFailure { e ->
-                    Log.w(TAG, "Auto compression failed", e)
+                    Log.w(TAG, chatDiagnostic("Auto compression failed", e))
                     // 这一轮的回复已经完成，压缩失败不暂停队列；取消时 addError 会忽略
                     addError(e, session.id, title = context.getString(R.string.error_title_auto_compress))
                 }
@@ -1785,7 +2193,7 @@ class ChatService internal constructor(
             true
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.w(TAG, "Mid-turn compression failed", e)
+            Log.w(TAG, chatDiagnostic("Mid-turn compression failed", e))
             addError(e, session.id, title = context.getString(R.string.error_title_auto_compress))
             false
         } finally {
@@ -1809,7 +2217,7 @@ class ChatService internal constructor(
         val incarnation = session.incarnation
         val conversation = session.state.value
         val nodes = conversation.messageNodes
-        val checkpointIndex = nodes.indexOfLast { it.currentMessage.isContextCheckpoint }
+        val checkpointIndex = nodes.indexOfLast { it.currentMessage.isContextCheckpoint && !it.currentMessage.contextCheckpointStale }
         // 压缩范围是 (checkpointIndex, endIndex)，之后的节点原样保留
         val endIndex = nodes.size - keepRecentMessages.coerceAtLeast(0)
         // 上一个检查点之后没有可压缩的消息
@@ -1956,9 +2364,72 @@ class ChatService internal constructor(
         }
     }
 
-    suspend fun startStory(sourceId: Uuid, rp: RpConfig): Conversation {
+    internal suspend fun applyCard(
+        source: Conversation,
+        review: RpImportConfirmation<HybridCardReview, Conversation>,
+        action: CardAction,
+        tools: Set<LocalToolOption>,
+    ): Conversation? = withLoadedSession(source.id) { session ->
+        check(review.snapshot === source) { "预览已失效，请重新选择" }
+        val card = withContext(Dispatchers.Default) { review.value.validatedCard() }
+        val settings = settingsStore.awaitLoaded()
+        val model = if (action == CardAction.SAVE) null else checkNotNull(settings.getChatModelOf(source)) {
+            "当前模型不存在，请先选择模型"
+        }
+        check(model?.persistentReasoning != true) { "当前模型不支持此会话模式，请先切换模型" }
+        val fresh = model?.let { source.newCardChat(card, action, tools, it.id) }
+        fun checkGrants() {
+            if (fresh != null) {
+                val latest = settingsStore.settingsFlow.value
+                val owner = latest.getAssistantOf(fresh)
+                check(owner.id == source.assistantId && tools == fresh.writingTools(owner)) { "助手或工具授权已变化，请重新确认" }
+                check(latest.getChatModelOf(source) == model) { "当前模型已变化，请重新确认" }
+                check(tools.isEmpty() || ModelAbility.TOOL in checkNotNull(model).abilities)
+            }
+        }
+        val prepare = if (fresh != null) conversationStore.prepareWrite() else null
+        withContext(Dispatchers.IO) {
+            val caller = currentCoroutineContext()
+            session.withHybridTarget(source) {
+                caller.ensureActive()
+                checkGrants()
+                val chosen = review.consume(source) ?: error("预览已失效，请重新选择")
+                val library = RpCardLibrary(java.io.File(context.noBackupFilesDir, "rp-cards"))
+                if (chosen.fromLibrary) {
+                    check(library.containsReviewed(card)) { "角色卡已变更或删除，请重新选择" }
+                } else {
+                    check(library.insert(card).status in setOf(CardStatus.ADDED, CardStatus.DUPLICATE)) {
+                        "角色卡无法保存，请检查存储空间"
+                    }
+                }
+            }
+        }
+        fresh?.let {
+            val caller = currentCoroutineContext()
+            val persisted = session.withHybridTarget(source) {
+                caller.ensureActive()
+                checkGrants()
+                checkNotNull(prepare)(it)
+            }
+            check(conversationRepo.insertImportedConversationIfAbsent(persisted)) { "新会话编号冲突，请重试" }
+            persisted
+        }
+    }
+
+    internal suspend fun updateChatWorld(source: Conversation, world: RpWorld?) {
+        withLoadedSession(source.id) { session ->
+            val settings = settingsStore.awaitLoaded()
+            try {
+                session.commitChatWorld(source, world) { it.bindConfig(settings) }
+            } finally {
+                dispatchInbox(source.id)
+            }
+        }
+    }
+
+    suspend fun startStory(sourceId: Uuid, expected: RpConfig, rp: RpConfig): Conversation {
         require(rp.enabled && rp.card != null)
-        val source = withLoadedSession(sourceId) { it.state.value }
+        val source = withLoadedSession(sourceId) { it.state.value.also { current -> current.requireRpDraftBasis(expected) } }
         val settings = settingsStore.awaitLoaded()
         val base = Conversation.ofId(Uuid.random(), source.assistantId, newConversation = true)
             .bindConfig(settings)
@@ -1966,38 +2437,57 @@ class ChatService internal constructor(
         val story = base.copy(
             title = rp.profile.character,
             folderId = source.folderId,
-            config = snapshot.copy(rp = RpConfig(), storyFork = null, rpOpeningConsumed = false, wasStory = true),
+            config = snapshot.copy(rp = RpConfig(), storyFork = null, rpOpeningConsumed = false, wasStory = true,
+                chatWorld = null, writing = null),
         ).withRpConfig(rp.resetTavernState())
         val persisted = conversationStore.prepareWrite()(story)
         conversationRepo.insertConversation(persisted)
+        if (persisted.config?.rp?.enabledTavernScripts().orEmpty().isNotEmpty()) {
+            return withLoadedSession(persisted.id, createIfMissing = false) { session ->
+                dispatchTavernEvent(session, TavernRuntime.INIT)
+                session.state.value.currentMessages.lastOrNull()?.takeIf { it.isRpOpening }?.let { dispatchTavernEvent(session, TavernRuntime.MESSAGE_RECEIVED, it.id) }
+                session.flush()
+                session.state.value
+            }
+        }
         return persisted
     }
 
-    suspend fun updateConversationRp(conversationId: Uuid, rp: RpConfig) {
+    suspend fun updateConversationRp(conversationId: Uuid, expected: RpConfig, rp: RpConfig) {
         val preset = rp.preset
         require(!rp.enabled || preset == null || preset.orders.any { it.id == preset.selectedOrder }) {
             "请先导入预设并选择顺序方案"
         }
         withLoadedSession(conversationId) { session ->
             val settings = settingsStore.awaitLoaded()
-            if (rp.enabled) {
-                me.rerere.rikkahub.data.ai.WeeklyDream(context).stop(conversationId)
-                me.rerere.rikkahub.service.background.BackgroundTasks.get(context).cancelConversation(conversationId.toString())
-            }
-            session.tavernEventMutex.withLock {
-                session.update { latest ->
-                    val safe = rp.tavernMigrate(latest.config?.rp, latest.currentMessages)
-                    latest.bindConfig(settings).withRpDraft(safe, settings.getAssistantOf(latest).presetMessages)
+            try {
+                session.tavernEventMutex.withLock {
+                    session.commitRpDraft { latest ->
+                        check(session.getJob() == null) { "请先停止生成再保存 RP 设置" }
+                        check(latest.config?.writing == null) { "角色创作中请另开新故事" }
+                        latest.requireRpDraftBasis(expected)
+                        val safe = rp.tavernMigrate(latest.config?.rp, latest.currentMessages)
+                        latest.bindConfig(settings).withRpDraft(safe, settings.getAssistantOf(latest).presetMessages)
+                    }
+                    if (rp.enabled) {
+                        me.rerere.rikkahub.data.ai.WeeklyDream(context).stop(conversationId)
+                        me.rerere.rikkahub.service.background.BackgroundTasks.get(context).cancelConversation(conversationId.toString())
+                    }
+                    dispatchTavernEventLocked(session, TavernRuntime.INIT)
+                    session.state.value.currentMessages.lastOrNull()?.takeIf { it.isRpOpening }?.let { dispatchTavernEventLocked(session, TavernRuntime.MESSAGE_RECEIVED, it.id) }
                 }
-                session.flush()
-                dispatchTavernEventLocked(session, TavernRuntime.INIT)
+            } finally {
+                dispatchInbox(conversationId)
             }
         }
     }
 
-    suspend fun previewConversationRp(conversationId: Uuid, rp: RpConfig) =
+    suspend fun previewConversationRp(conversationId: Uuid, expected: RpConfig, rp: RpConfig) =
         withLoadedSession(conversationId) { session ->
-            requestFactory.previewRp(settingsStore.awaitLoaded(), session.state.value, rp)
+            val current = session.state.value
+            current.requireRpDraftBasis(expected)
+            val safe = rp.tavernMigrate(current.config?.rp, current.currentMessages)
+            requestFactory.previewRp(settingsStore.awaitLoaded(), current, safe)
         }
 
     suspend fun updateConversationSystemPrompt(conversationId: Uuid, systemPrompt: String?) {
@@ -2026,8 +2516,16 @@ class ChatService internal constructor(
         persist: suspend () -> Unit,
     ) {
         withLoadedSession(conversationId) { session ->
-            session.updateMetadata(transform, persist = { persist() })
-            if (!session.existsInDatabase) session.flush()
+            if (session.existsInDatabase) {
+                session.updateMetadata(transform, persist = { persist() })
+            } else {
+                try {
+                    // For a new conversation, make the first insert and publication one commit.
+                    session.commitNewConversationMetadata(transform)
+                } finally {
+                    dispatchInbox(conversationId)
+                }
+            }
         }
     }
 
@@ -2264,20 +2762,27 @@ class ChatService internal constructor(
     suspend fun selectMessageNode(
         conversationId: Uuid,
         nodeId: Uuid,
-        selectIndex: Int
+        selectIndex: Int,
+        expectedMessageId: Uuid? = null,
     ) {
         withLoadedSession(conversationId) { session ->
             session.tavernEventMutex.withLock {
                 val before = session.state.value
                 val targetNode = before.messageNodes.firstOrNull { it.id == nodeId }
                     ?: throw NotFoundException("Message node not found")
-                if (selectIndex !in targetNode.messages.indices) throw BadRequestException("Invalid selectIndex")
+                if (selectIndex !in targetNode.messages.indices ||
+                    (expectedMessageId != null && targetNode.messages[selectIndex].id != expectedMessageId)) {
+                    throw BadRequestException("Message branch changed; choose the variant again")
+                }
                 if (targetNode.selectIndex != selectIndex) {
                     val changed = session.update { conversation ->
                         val live = conversation.messageNodes.firstOrNull { it.id == nodeId }
                             ?: throw NotFoundException("Message node not found")
-                        if (selectIndex !in live.messages.indices) throw BadRequestException("Invalid selectIndex")
-                        conversation.selectBranch(nodeId, selectIndex)
+                        if (selectIndex !in live.messages.indices ||
+                            (expectedMessageId != null && live.messages[selectIndex].id != expectedMessageId)) {
+                            throw BadRequestException("Message branch changed; choose the variant again")
+                        }
+                        conversation.selectBranch(nodeId, selectIndex, expectedMessageId)
                     }
                     session.flush()
                     changed.messageNodes.firstOrNull { it.id == nodeId }?.currentMessage?.let {
@@ -2336,15 +2841,7 @@ class ChatService internal constructor(
     // 停止当前会话生成任务（不清理会话缓存）
     suspend fun stopGeneration(conversationId: Uuid) {
         ProactiveScheduler.input(conversationId)
-        val session = sessionManager.get(conversationId) ?: return
-        val jobs = synchronized(session) {
-            session.inbox.pause()
-            session.duplexUnread.value = emptySet()
-            session.cancelJobs()
-        }
-        if (jobs.isEmpty()) return
-        jobs.forEach { it.join() }
-        if (session.isInitialized) finishInterruptedPendingTools(session)
+        sessionManager.get(conversationId)?.stopGeneration()
     }
 }
 

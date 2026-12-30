@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.data.model
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.rp.*
+import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
@@ -47,6 +52,41 @@ class ConversationConfigTest {
         assistantId = assistant.id,
         messageNodes = emptyList(),
     )
+
+    @Test
+    fun conversationOnlyRpRetainsActiveSlotsAcrossReloadAndModelRemoval() = runBlocking {
+        val longText = "星".repeat(12000)
+        val preset = RpImporter.importPreset("""{"prompts":[
+            {"identifier":"main","enabled":true,"content":"$longText"},
+            {"identifier":"charDescription","marker":true,"enabled":true},
+            {"identifier":"charPersonality","marker":true,"enabled":true},
+            {"identifier":"scenario","marker":true,"enabled":false},
+            {"identifier":"style","role":"user","enabled":true,"content":"STYLE"},
+            {"identifier":"chatHistory","marker":true,"enabled":true},
+            {"identifier":"plot","enabled":true,"injection_position":1,"injection_depth":0,"content":"PLOT"},
+            {"identifier":"far","enabled":true,"injection_position":1,"injection_depth":99,"content":"EARLIEST"},
+            {"identifier":"conditional","enabled":true,"injection_trigger":["normal"],"content":"NEVER"}
+        ]}""")
+        val rp = RpConfig(enabled = true, preset = preset, responsesMergeSystems = true).withCard(
+            RpCharacterCard(version = "2", profile = RpProfile(character = "C", description = "DESCRIPTION",
+                personality = "PERSONALITY", scenario = "NEVER"), source = JsonObject(emptyMap())))
+        assertFalse(assistant.rp.enabled)
+        val saved = conversation().bindConfig(settings()).withRpDraft(rp, assistant.presetMessages)
+        val json = JsonInstant.encodeToString(checkNotNull(saved.config))
+        val changed = settings(assistant.copy(chatModelId = null)).copy(
+            providers = listOf(ProviderSetting.OpenAI(models = listOf(modelB))))
+        val bound = saved.copy(config = JsonInstant.decodeFromString<ConversationConfig>(json)).bindConfig(changed)
+        val config = checkNotNull(bound.config)
+        assertEquals(modelB.id, config.chatModelId)
+        assertEquals(rp, config.rp)
+        assertFalse(conversation().bindConfig(settings(), inheritRp = true).config!!.rp.enabled)
+        val report = assembleRpRequest(config.rp, listOf(UIMessage.user("HISTORY")))
+        // A deep active prompt clamps to the earliest short-chat boundary, not skipped.
+        assertEquals(listOf(longText, "DESCRIPTION", "PERSONALITY", "STYLE", "EARLIEST", "HISTORY", "PLOT"),
+            report.messages.map { it.toText() })
+        assertTrue(report.warnings.any { "depth=99" in it })
+        assertTrue(report.warnings.any { "conditional" in it })
+    }
 
     @Test
     fun `only explicit new creation inherits default rp and forks retain source snapshot`() {

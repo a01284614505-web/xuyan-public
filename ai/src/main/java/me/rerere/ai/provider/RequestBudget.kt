@@ -273,16 +273,30 @@ internal fun List<UIMessage>.projectSearchContext(resultCount: Int, initialChars
  * A legacy cumulative multi-step usage value is not a valid measurement.
  */
 fun actualContextTokens(messages: List<UIMessage>, model: Model): Long? {
-    val afterCheckpoint = messages.drop(messages.indexOfLast { it.isContextCheckpoint } + 1)
-    val message = afterCheckpoint.lastOrNull { it.role == MessageRole.ASSISTANT && !it.isNoticeOnly } ?: return null
-    if (message.modelId != model.id) return null
-    fun measured(item: UIMessage): Long? {
-        if (item.modelId != model.id || (item.lastUsage == null && (item.stepCount ?: 1) > 1)) return null
-        return item.contextTokens()?.toLong()?.takeIf { it >= 0 }
+    return recordedContextTokens(messages, model.id)?.toLong()
+}
+
+fun recordedContextTokens(
+    messages: List<UIMessage>,
+    requiredModel: kotlin.uuid.Uuid? = null,
+): Int? {
+    val afterCheckpoint = messages.subList(messages.indexOfLast { it.isContextCheckpoint } + 1, messages.size)
+    val end = afterCheckpoint.indexOfLast { it.role == MessageRole.ASSISTANT && !it.isNoticeOnly }
+    if (end < 0) return null
+    val message = afterCheckpoint[end]
+    if (requiredModel != null && message.modelId != requiredModel) return null
+    // ChatService keeps request metadata on the first bubble. Only a newly
+    // created, metadata-free continuation can borrow that measurement.
+    val sequence = message.sequenceId ?: return message.contextTokens()
+    for (index in end downTo 0) {
+        val part = afterCheckpoint[index]
+        if (part.role != MessageRole.ASSISTANT || part.modelId != message.modelId ||
+            part.sequenceId != sequence || part.isNoticeOnly
+        ) return null
+        if (part.id == sequence) return part.contextTokens()
+        if (part.usage != null || part.lastUsage != null || part.stepCount != null) return part.contextTokens()
     }
-    return measured(message) ?: message.sequenceId?.let { first ->
-        afterCheckpoint.lastOrNull { it.id == first }?.let(::measured)
-    }
+    return null
 }
 
 /**
@@ -428,6 +442,7 @@ internal class BudgetGuardProvider<T : ProviderSetting>(
         val upstream = try {
             delegate.streamText(providerSetting, prepared.messages, params)
         } catch (e: CancellationException) {
+            approval = null
             throw e
         } catch (e: Throwable) {
             if (prepared.explicitlyApproved) { approval = null; throw RequestBudgetApprovedSendFailed(e) }

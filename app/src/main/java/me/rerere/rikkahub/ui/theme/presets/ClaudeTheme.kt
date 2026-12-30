@@ -15,7 +15,7 @@ val ClaudeThemePreset by lazy {
     PresetTheme(
         id = BOOK_THEME_ID,
         name = {
-            Text("书页")
+            Text("暖纸色")
         },
         standardLight = lightScheme,
         standardDark = darkScheme,

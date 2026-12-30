@@ -41,7 +41,7 @@ data class Conversation(
 ) {
     // A disabled RP draft must not make a former story searchable from ordinary chats.
     val isolatedStory: Boolean
-        get() = config?.let { it.rp.enabled || it.wasStory || it.storyFork != null } == true
+        get() = config?.let { it.rp.enabled || it.wasStory || it.storyFork != null || it.writing != null } == true
 
     val files: List<Uri>
         get() = messageNodes
@@ -90,9 +90,13 @@ data class Conversation(
             }
         }
 
-        return this.copy(
-            messageNodes = newNodes
-        )
+        val changed = copy(messageNodes = newNodes)
+        val firstChanged = messageNodes.indices.firstOrNull { index ->
+            val before = messageNodes[index].currentMessage
+            val after = newNodes[index].currentMessage
+            before.id != after.id || before.parts != after.parts || before.rpMvuUpdates != after.rpMvuUpdates
+        }
+        return if (firstChanged != null) changed.invalidateStoryCheckpointsFrom(firstChanged + 1) else changed
     }
 
     /**
@@ -112,7 +116,12 @@ data class Conversation(
         } else {
             node.copy(messages = node.messages.toMutableList().also { it[existing] = message })
         }
-        return copy(messageNodes = messageNodes.toMutableList().also { it[index] = updated })
+        val changed = copy(messageNodes = messageNodes.toMutableList().also { it[index] = updated })
+        val oldSelection = node.currentMessage
+        val newSelection = updated.currentMessage
+        return if (oldSelection.id != newSelection.id || oldSelection.parts != newSelection.parts ||
+            oldSelection.rpMvuUpdates != newSelection.rpMvuUpdates) changed.invalidateStoryCheckpointsFrom(index + 1)
+            else changed
     }
 
     companion object {
@@ -160,15 +169,9 @@ data class MessageNode(
  * 最近一次回复结束时的上下文占用（token），取不到时返回 null。
  * 之后又插入了压缩检查点的话，记录的占用已经过时，同样返回 null。
  */
-fun Conversation.lastContextTokens(): Int? {
-    val messages = currentMessages
-    val message = messages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return null
-    val checkpoint = messages.lastOrNull { it.isContextCheckpoint }
-    if (checkpoint != null && checkpoint.createdAt > message.createdAt) return null
-    return message.contextTokens() ?: message.sequenceId?.let { first ->
-        messages.lastOrNull { it.id == first && (checkpoint == null || it.createdAt > checkpoint.createdAt) }?.contextTokens()
-    }
-}
+fun Conversation.lastContextTokens(): Int? =
+    me.rerere.ai.provider.recordedContextTokens(currentMessages)
+
 
 /** 在 [afterNodeId] 节点之后插入压缩检查点；该节点已不存在时返回 null。 */
 internal fun Conversation.insertContextCheckpoint(afterNodeId: Uuid, summary: String): Conversation? {
@@ -263,4 +266,24 @@ internal fun UIMessagePart.mapLocalFileUrls(transform: (String) -> String): UIMe
         is UIMessagePart.Tool -> copy(output = output.map { it.mapLocalFileUrls(transform) })
         else -> this
     }
+}
+
+/** A changed floor can invalidate every later compression summary in that story. Do not
+ * erase authored messages, delete summaries, or guess that a previous branch is valid again.
+ * A user can recompress the newest summary explicitly; original messages remain available. */
+internal fun Conversation.invalidateStoryCheckpointsFrom(index: Int): Conversation {
+    if (!isolatedStory || index >= messageNodes.size) return this
+    var changed = false
+    val nodes = messageNodes.mapIndexed { position, node ->
+        if (position < index) node else {
+            val messages = node.messages.map { message ->
+                if (!message.isContextCheckpoint || message.contextCheckpointStale) message else {
+                    changed = true
+                    message.copy(contextCheckpointStale = true)
+                }
+            }
+            if (messages == node.messages) node else node.copy(messages = messages)
+        }
+    }
+    return if (changed) copy(messageNodes = nodes) else this
 }

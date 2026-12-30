@@ -34,6 +34,29 @@ class PendingRestoreTest {
         restore.publish(it)
     }
 
+    @Test fun fileCannotReplaceAnExistingSkillDirectory() = runBlocking {
+        val original = write(File(temporary.root, "files/skills/example/SKILL.md"), "keep")
+        write(database(), "old")
+        val restore = restore()
+        val staging = restore.createStagingDirectory()
+        write(File(staging, "payload/database/rikka_hub"), "new")
+        write(File(staging, "payload/files/skills/example"), "file")
+        restore.publish(staging)
+        assertThrows(RestoreFailedException::class.java) { runBlocking { restore.apply { } } }
+        assertEquals("keep", original.readText())
+        assertEquals("old", database().readText())
+        assertFalse(restore.apply { })
+        stage(restore)
+        assertTrue(restore.apply { })
+        assertEquals("keep", original.readText())
+    }
+
+    @Test fun repeatedSeparatorsCannotAliasAnotherStagedFile() {
+        assertThrows(IllegalArgumentException::class.java) {
+            PendingRestore.resolveInside(temporary.root, "skills//example/SKILL.md")
+        }
+    }
+
     @Test fun publishingDoesNotTouchLiveFiles() {
         write(database(), "old database")
         write(File(database().path + "-wal"), "old wal")

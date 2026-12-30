@@ -7,12 +7,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.rp.RpImportPreflight
 import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.data.model.MessageNode
@@ -62,11 +64,20 @@ object OperitImporter {
         require(file.isFile) { "Operit archive file does not exist" }
         require(file.length() <= MAX_ARCHIVE_BYTES) { "Operit JSON 不能超过 16 MiB，请在原应用分批导出会话" }
 
-        val archive = try {
-            archiveJson.decodeFromString<OperitArchiveDto>(file.readText(Charsets.UTF_8))
-        } catch (_: Exception) {
-            // Do not expose a malformed JSON excerpt (which could contain chat text or credentials).
-            throw IllegalArgumentException("无效的 Operit 聊天 JSON")
+        val archive = run {
+            val json = try {
+                RpImportPreflight.parse(file.readText(Charsets.UTF_8), limit = MAX_ARCHIVE_BYTES.toInt())
+            } catch (_: Exception) {
+                throw IllegalArgumentException("无效的 Operit 聊天 JSON")
+            }
+            // Reject cross-kind roots before the first existence check or database callback.
+            val selected = RpImportPreflight.requirePureOperit(json)
+            try {
+                archiveJson.decodeFromJsonElement<OperitArchiveDto>(selected)
+            } catch (_: Exception) {
+                // Do not expose a malformed JSON excerpt (which could contain chat text or credentials).
+                throw IllegalArgumentException("无效的 Operit 聊天 JSON")
+            }
         }
         require(archive.archiveType == ARCHIVE_TYPE) { "This is not an Operit native chat archive" }
         require(archive.formatVersion == CURRENT_FORMAT_VERSION) {

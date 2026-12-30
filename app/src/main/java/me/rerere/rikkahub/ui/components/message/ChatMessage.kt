@@ -9,6 +9,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -128,6 +135,10 @@ fun ChatMessage(
     onRecompress: () -> Unit = {},
     compressionBusy: Boolean = false,
     storyReading: Boolean = false,
+    storyContext: Boolean = false,
+    storyActionsEnabled: Boolean = true,
+    onToggleStoryReading: (() -> Unit)? = null,
+    onPreviewStoryVersions: (() -> Unit)? = null,
     renderedParts: List<UIMessagePart>? = null,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
@@ -160,6 +171,7 @@ fun ChatMessage(
     val reading = LocalReadingTheme.current
     val assistantMessage = message.role == MessageRole.ASSISTANT
     val baseStyle = when {
+        storyReading && assistantMessage -> readingBodyStyle(chatFontFamily).copy(fontSize = 18.sp, lineHeight = 31.sp)
         reading.active && assistantMessage -> readingBodyStyle(chatFontFamily)
         reading.active && message.role == MessageRole.USER -> MaterialTheme.typography.bodyMedium.copy(
             fontSize = 15.sp,
@@ -176,10 +188,25 @@ fun ChatMessage(
     val navController = LocalNavController.current
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
+    val storyMenu = storyMenuEnabled(storyContext, storyActionsEnabled, loading)
+    val menuModifier = if (storyMenu) Modifier
+        .pointerInput(message.id) {
+            detectTapGestures(onLongPress = { showActionsSheet = true })
+        }.semantics {
+            onLongClick(label = "消息操作") { showActionsSheet = true; true }
+            customActions = buildList {
+                onToggleStoryReading?.let { action ->
+                    add(CustomAccessibilityAction(if (storyReading) "切换为聊天布局" else "切换为阅读布局") { action(); true })
+                }
+                onPreviewStoryVersions?.let { action ->
+                    add(CustomAccessibilityAction("版本与拼稿") { action(); true })
+                }
+            }
+        } else Modifier
     Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = modifier.fillMaxWidth().then(menuModifier),
+        horizontalAlignment = if (!storyReading && message.role == MessageRole.USER) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(if (storyReading) 8.dp else 4.dp)
     ) {
         val requestedAvatar = if (message.role == MessageRole.USER) settings.showUserAvatar
             else settings.showModelIcon || settings.showModelName
@@ -209,17 +236,25 @@ fun ChatMessage(
             LocalTextStyle provides textStyle,
             LocalWorkspaceId provides assistant?.workspaceId?.toString(),
         ) {
-            MessagePartsBlock(
+            val rpReadable = me.rerere.rikkahub.ui.components.richtext.LocalRpReadableMarkup.current
+            val guardedParts = remember(message, renderedParts, loading, rpReadable) {
+                val visible = listOf(message.copy(parts = renderedParts ?: message.parts))
+                    .transformThinkTags(kotlin.time.Clock.System.now(), !loading).single().parts
+                coalesceMarkdownDisplayParts(visible, rpReadable)
+            }
+            key(message.id) { MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,
-                parts = renderedParts ?: message.parts,
+                parts = guardedParts,
                 annotations = message.annotations,
                 loading = loading,
                 model = model,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
-            )
+                storyReading = storyReading,
+                storyContextMenu = storyMenu,
+            ) }
 
             message.translation?.let { translation ->
                 CollapsibleTranslationText(
@@ -255,7 +290,8 @@ fun ChatMessage(
                         showActionsSheet = true
                     },
                     onTranslate = onTranslate,
-                    onClearTranslation = onClearTranslation
+                    onClearTranslation = onClearTranslation,
+                    showBranchSelector = !storyContext,
                 )
             }
         }
@@ -298,6 +334,10 @@ fun ChatMessage(
                     navController.navigate(Screen.WebView(contentId = contentId))
                 }
             },
+            storyReading = storyReading,
+            onToggleStoryReading = onToggleStoryReading.takeIf { storyMenu },
+            onPreviewStoryVersions = onPreviewStoryVersions.takeIf { storyMenu },
+            storyOpening = message.isRpOpening,
             onDismissRequest = {
                 showActionsSheet = false
             }
@@ -329,6 +369,8 @@ private fun MessagePartsBlock(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
+    storyReading: Boolean = false,
+    storyContextMenu: Boolean = false,
 ) {
     val context = LocalContext.current
     // 消息输出HapticFeedback
@@ -438,7 +480,24 @@ private fun MessagePartsBlock(
                         // 只有正在生成的最后一段文字可能停在没写完的语法上
                         val streamingText = loading && block.index == parts.lastIndex
                         val textContent = @Composable {
-                            if (role == MessageRole.USER) {
+                            if (role == MessageRole.USER && storyReading) {
+                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    // A dedicated touch target leaves prose selection and links intact.
+                                    Text(
+                                        if (onUserMessageClick != null) "你的行动 · 编辑" else "你的行动",
+                                        modifier = if (onUserMessageClick != null) Modifier.clickable(
+                                            onClickLabel = "编辑这条行动", onClick = onUserMessageClick,
+                                        ).padding(vertical = 8.dp) else Modifier,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    MarkdownBlock(
+                                        content = part.text.replaceRegexes(assistant = assistant, scope = AssistantAffectScope.USER, visual = true),
+                                        paragraphSpacing = 10.dp,
+                                        onClickCitation = handleClickCitation,
+                                    )
+                                }
+                            } else if (role == MessageRole.USER) {
                                 ChatMessageBubble(
                                     role = role,
                                     color = if (reading.active) MaterialTheme.colorScheme.secondaryContainer
@@ -460,7 +519,7 @@ private fun MessagePartsBlock(
                                     )
                                 }
                             } else {
-                                if (reading.assistantBubble(settings.displaySetting)) {
+                                if (storyAssistantBubble(storyReading, reading.assistantBubble(settings.displaySetting))) {
                                     val content = part.text.replaceRegexes(
                                         assistant = assistant,
                                         scope = AssistantAffectScope.ASSISTANT,
@@ -502,18 +561,18 @@ private fun MessagePartsBlock(
                                             visual = true,
                                         ),
                                         streaming = streamingText,
-                                        paragraphSpacing = if (reading.active) 14.dp else null,
+                                        paragraphSpacing = if (storyReading) 18.dp else if (reading.active) 14.dp else null,
                                         onClickCitation = handleClickCitation,
-                                        modifier = if (reading.active) Modifier else Modifier.animateContentSize()
+                                        modifier = if (storyReading) Modifier.fillMaxWidth() else if (reading.active) Modifier else Modifier.animateContentSize()
                                     )
                                 }
                             }
                         }
 
                         // Markdown 由 BetterText 渲染，要用它自己的选择容器；生成中也可以选择
-                        SelectableContent {
-                            textContent()
-                        }
+                        // In RP, a long press on plain prose opens the message menu.
+                        // Its existing "select and copy" sheet retains explicit text selection.
+                        if (storyContextMenu) textContent() else SelectableContent { textContent() }
                     }
 
                     is UIMessagePart.Video -> {

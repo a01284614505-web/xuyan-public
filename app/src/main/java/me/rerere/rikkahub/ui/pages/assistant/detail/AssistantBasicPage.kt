@@ -41,6 +41,7 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.rp.worldInputWindow
 import me.rerere.rikkahub.data.model.WallpaperTextMode
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
@@ -116,6 +117,8 @@ internal fun AssistantBasicContent(
 ) {
     var showRpDefaults by remember { mutableStateOf(false) }
     if (showRpDefaults) {
+        val modelContextLength = providers.asSequence().flatMap { it.models.asSequence() }
+            .firstOrNull { it.id == assistant.chatModelId }?.contextLength
         me.rerere.rikkahub.ui.pages.chat.RpEditor(
             config = assistant.rp,
             defaultUser = "用户",
@@ -125,7 +128,10 @@ internal fun AssistantBasicContent(
             assistantDefaults = true,
             onDismiss = { showRpDefaults = false },
             onSave = { vm.updateRp(it) },
-            onPreview = { me.rerere.rikkahub.data.rp.assembleRpRequest(it, emptyList()) },
+            modelContextLength = modelContextLength,
+            assistantMaxTokens = assistant.maxTokens,
+            onPreview = { me.rerere.rikkahub.data.rp.assembleRpRequest(it, emptyList(),
+                worldContextTokens = it.worldInputWindow(modelContextLength, assistant.maxTokens)) },
         )
     }
     val modelListState = rememberModelListState(
@@ -149,7 +155,7 @@ internal fun AssistantBasicContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         CardGroup {
-            item(headlineContent = { Text("默认模式与独立 RP 配置") },
+            item(headlineContent = { Text(androidx.compose.ui.res.stringResource(me.rerere.rikkahub.R.string.rp_lib_assistant)) },
                 supportingContent = { Text(if (assistant.rp.enabled) "新会话默认 RP；已有会话保持快照" else "新会话默认普通聊天；点击配置独立 RP") },
                 onClick = { showRpDefaults = true })
         }

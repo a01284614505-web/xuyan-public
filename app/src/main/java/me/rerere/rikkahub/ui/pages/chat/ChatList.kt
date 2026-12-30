@@ -1,7 +1,10 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import androidx.compose.animation.AnimatedVisibility
+import me.rerere.rikkahub.data.rp.RpNativeStory
 import me.rerere.rikkahub.data.rp.StAction
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.rp.RpExtensionEngine
 import me.rerere.ai.ui.UIMessagePart
 import androidx.compose.runtime.produceState
@@ -39,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -118,7 +122,9 @@ fun ChatList(
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
     onClickSuggestion: (String) -> Unit = {},
-    onStoryChoice: (Uuid, String, Boolean) -> Boolean = { _, _, _ -> false },
+    onStoryChoice: (Uuid, String, Boolean, List<Uuid>?) -> Boolean = { _, _, _, _ -> false },
+    onTavernPageAction: suspend (Conversation, Uuid, me.rerere.rikkahub.data.rp.TavernPageMutation?, String?, Boolean, Long) -> Boolean = { _, _, _, _, _, _ -> false },
+    onRetryTavernMvu: (Uuid) -> Unit = {},
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
     onJumpToMessage: (Int) -> Unit = {},
@@ -181,6 +187,8 @@ fun ChatList(
                 onUpdateMessage = onUpdateMessage,
                 onClickSuggestion = onClickSuggestion,
                 onStoryChoice = onStoryChoice,
+                onTavernPageAction = onTavernPageAction,
+                onRetryTavernMvu = onRetryTavernMvu,
                 onTranslate = onTranslate,
                 onClearTranslation = onClearTranslation,
                 onToolApproval = onToolApproval,
@@ -263,7 +271,9 @@ private fun ChatListNormal(
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
     onClickSuggestion: (String) -> Unit,
-    onStoryChoice: (Uuid, String, Boolean) -> Boolean,
+    onStoryChoice: (Uuid, String, Boolean, List<Uuid>?) -> Boolean,
+    onTavernPageAction: suspend (Conversation, Uuid, me.rerere.rikkahub.data.rp.TavernPageMutation?, String?, Boolean, Long) -> Boolean,
+    onRetryTavernMvu: (Uuid) -> Unit,
     onTranslate: ((UIMessage, java.util.Locale) -> Unit)?,
     onClearTranslation: (UIMessage) -> Unit,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
@@ -347,8 +357,26 @@ private fun ChatListNormal(
         modifier = Modifier
             .fillMaxSize(),
     ) {
-        // 自动滚动到底部；发送过消息后改为用户消息置顶，回复不再跟随
-        if (settings.displaySetting.enableAutoScroll) {
+        if (scrollAnchor.followReply) {
+            // A long send or a large streaming chunk can push the footer off screen
+            // in one frame. Only follow if the previous layout was at the bottom.
+            LaunchedEffect(state, scrollAnchor) {
+                val follower = ReplyFollower()
+                snapshotFlow { Triple(state.layoutInfo, state.isScrollInProgress, state.canScrollForward) }
+                    .collect { (info, scrolling, canScroll) ->
+                        val follow = follower.update(
+                            state.firstVisibleItemIndex,
+                            state.firstVisibleItemScrollOffset,
+                            canScroll,
+                            scrolling,
+                            loadingState,
+                        )
+                        if (follow && info.totalItemsCount > 0 && !state.isScrollInProgress) {
+                            state.requestScrollToItem(info.totalItemsCount - 1)
+                        }
+                    }
+            }
+        } else if (settings.displaySetting.enableAutoScroll) {
             LaunchedEffect(state) {
                 snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
                     // println("is bottom = ${visibleItemsInfo.isAtBottom()}, scroll = ${state.isScrollInProgress}, can_scroll = ${state.canScrollForward}, loading = $loading")
@@ -375,6 +403,18 @@ private fun ChatListNormal(
         }
 
         val rp = conversation.config?.rp?.enabled == true
+        val inlineHelper = me.rerere.rikkahub.ui.pages.extensions.rememberTavernHelperEnabled()
+        val inlineTrust = remember(conversation.id, conversation.config?.rp?.card?.source, conversation.config?.rp?.preset?.source, inlineHelper) { mutableStateListOf<String>() }
+        val replay = rememberStoryReplay(conversation, loading)
+        // Keep recently rendered history stable when LazyColumn drops and recreates
+        // off-screen rows. Never substitute raw parts for an already-rendered cached row.
+        val renderCache = remember(conversation.id) { StoryRenderCache() }
+        val renderConfig = conversation.config?.rp?.takeIf { it.enabled }?.storyRenderProjection()
+        // Depth excludes checkpoints and hidden/synthetic floors, just as before.
+        // Only depth-sensitive visual rules need this linear pass; each floor then has O(1) lookup.
+        val renderDepths = if (renderConfig?.storyUsesDepth() == true) {
+            remember(conversation.messageNodes) { storyDepths(conversation.messageNodes) }
+        } else null
         var book by rememberSaveable(conversation.id.toString()) { mutableStateOf(false) }
         var preview by remember(conversation.id) { mutableStateOf<MessageNode?>(null) }
         val reading = if (rp && book) ReadingTheme.BOOK else LocalReadingTheme.current
@@ -387,6 +427,7 @@ private fun ChatListNormal(
             if (!rp || loading || compressing) preview = null
         }
         val horizontalPadding = when {
+            rp && book -> if (currentWindowDpSize().width < 360.dp) 16.dp else 24.dp
             !reading.active -> 16.dp
             currentWindowDpSize().width < 360.dp -> 10.dp
             else -> 16.dp
@@ -400,7 +441,7 @@ private fun ChatListNormal(
                     bottom = (if (reading.glass) 12.dp else 24.dp) + innerPadding.calculateBottomPadding(),
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (reading.active) 18.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (rp && book) 24.dp else if (reading.active) 18.dp else 12.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
@@ -436,16 +477,16 @@ private fun ChatListNormal(
                     val original = node.currentMessage
                     val generatingNode = loading && !compressing && !waitingForInput && index == activeReplyIndex
                     val finished = !generatingNode
-                    val depth = conversation.messageNodes.subList(index + 1, conversation.messageNodes.size).count { following ->
-                        val item = following.currentMessage
-                        !item.isContextCheckpoint && (!item.isSynthetic || item.isRpOpening) &&
-                            item.role in listOf(me.rerere.ai.core.MessageRole.USER, me.rerere.ai.core.MessageRole.ASSISTANT)
-                    }
-                    val rendered by androidx.compose.runtime.key(original.id, original.parts, finished, story?.extensions, depth) {
-                        produceState<RpRendered?>(null) {
-                            if (story != null && story.enabled && finished && !original.isContextCheckpoint &&
-                                (!original.isSynthetic || original.isRpOpening)
-                            ) value = withContext(Dispatchers.Default) { renderStory(story, original, depth) }
+                    val depth = renderDepths?.get(index) ?: 0
+                    val renderKey = renderConfig?.takeIf { finished && !original.isContextCheckpoint &&
+                        (!original.isSynthetic || original.isRpOpening) }?.let { StoryRenderKey(it, original, depth) }
+                    val rendered by androidx.compose.runtime.key(renderKey) {
+                        produceState<RpRendered?>(renderKey?.let(renderCache::get)) {
+                            if (renderKey != null && value == null) {
+                                value = withContext(Dispatchers.Default) {
+                                    renderStory(renderKey.config, renderKey.message, renderKey.depth)
+                                }?.also { renderCache.put(renderKey, it) }
+                            }
                         }
                     }
                     ListSelectableItem(
@@ -465,11 +506,12 @@ private fun ChatListNormal(
                                 node.role == me.rerere.ai.core.MessageRole.ASSISTANT && !original.isContextCheckpoint
                             ) InteractiveStory(if (!loading && !compressing && !selectionState.selecting && index == lastMessageIndex) {
                                 { action -> when (action) {
-                                    is StAction.Send -> onStoryChoice(original.id, action.line, action.asCharacter)
+                                    is StAction.Send -> onStoryChoice(original.id, action.line, action.asCharacter, null)
                                     is StAction.Draft -> { onClickSuggestion(action.line); true }
                                     StAction.Trigger -> false
                                 } }
                             } else null) else null,
+                            me.rerere.rikkahub.ui.components.richtext.LocalRpReadableMarkup provides rp,
                             LocalStaticRpBeauty provides (rp && finished &&
                                 story?.extensions?.let { ext ->
                                     (ext.rulesEnabled && ext.visualRulesEnabled && ext.rules.any { it.enabled && it.staticHtml }) ||
@@ -484,6 +526,18 @@ private fun ChatListNormal(
                         ) {
                             ChatMessage(
                                 storyReading = rp && book,
+                                storyContext = rp && node.role == me.rerere.ai.core.MessageRole.ASSISTANT && !original.isContextCheckpoint,
+                                storyActionsEnabled = !loading && !compressing && !selectionState.selecting,
+                                onToggleStoryReading = if (rp && !original.isContextCheckpoint && !selectionState.selecting) {
+                                    {
+                                        state.requestScrollToItem(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
+                                        book = !book
+                                    }
+                                } else null,
+                                onPreviewStoryVersions = if (rp && !loading && !compressing && !selectionState.selecting &&
+                                    node.role == me.rerere.ai.core.MessageRole.ASSISTANT && node.messages.size > 1 && !original.isContextCheckpoint) {
+                                    { preview = node }
+                                } else null,
                                 renderedParts = rendered?.parts,
                                 onRecompress = { onRecompress(node.currentMessage) },
                                 compressionBusy = loading,
@@ -524,6 +578,17 @@ private fun ChatListNormal(
                             )
                         }
                     }
+                    if (original.rpMvuPendingFrom != null) {
+                        Text("MVU 更新待验证，未应用新变量。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        if (index == lastMessageIndex && inlineHelper && !loading && !compressing && !selectionState.selecting) {
+                            TextButton(onClick = { onRetryTavernMvu(original.id) }) { Text("重试本楼层 MVU 更新") }
+                        }
+                    }
+                    if (original.rpMvuPendingFrom == null && inlineHelper && rp && finished && !loading && !compressing && !selectionState.selecting &&
+                        index == lastMessageIndex && original.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
+                        !original.isContextCheckpoint && (!original.isSynthetic || original.isRpOpening) && !conversation.isAwaitingToolApproval) {
+                        TavernInlinePages(conversation, original.id, inlineTrust, onTavernPageAction, onClickSuggestion)
+                    }
                     if (original.proactive || original.sequenceId != null) {
                         Text(
                             text = buildString {
@@ -536,46 +601,41 @@ private fun ChatListNormal(
                         )
                     }
                     rendered?.let { output ->
-                        output.status.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        if (story != null && RpNativeStory.eligible(original)) {
+                            StoryStatus(output.status, replay?.dataAtFloor(index), story.extensions.mvu.constraints)
+                        }
                         output.warnings.take(3).forEach {
                             Text(it, style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         output.choices?.let { options ->
-                            var clicked by remember(original.id, original.parts) { mutableStateOf(false) }
-                            val actionable = !loading && !compressing && !selectionState.selecting && index == lastMessageIndex && !clicked
-                            if (actionable && story != null) {
-                                Text(options.heading, style = MaterialTheme.typography.titleSmall)
-                                options.options.forEachIndexed { number, option ->
-                                    androidx.compose.material3.OutlinedButton(
-                                        onClick = {
-                                            if (!clicked) {
-                                                val template = story.extensions.rules.firstOrNull { it.enabled && it.choiceTemplate }
-                                                val line = RpExtensionEngine.choiceLine(story, option)
-                                                if (template?.choiceDraft == true) onClickSuggestion(line)
-                                                else clicked = onStoryChoice(original.id, line, !template?.choiceSpeaker.isNullOrBlank())
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text("${number + 1}  $option", Modifier.fillMaxWidth()) }
+                            val active = !loading && !compressing && !selectionState.selecting &&
+                                index == lastMessageIndex && !conversation.isAwaitingToolApproval
+                            if (options.native) {
+                                NativeStoryChoices(options.options, active, original.id) { option ->
+                                    onStoryChoice(original.id, option, false, conversation.currentMessages.map { it.id })
                                 }
-                                Text(options.tips, style = MaterialTheme.typography.bodySmall)
-                            } else if (clicked || conversation.messageNodes.getOrNull(index + 1)?.currentMessage?.isRpDirection == true) {
-                                Text("已选定剧情走向", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                    if (rp && !selectionState.selecting && node.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
-                        !node.currentMessage.isContextCheckpoint
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (index == lastMessageIndex) TextButton(onClick = {
-                                state.requestScrollToItem(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
-                                book = !book
-                            }) { Text(if (book) "聊天" else "阅读") }
-                            if (!loading && !compressing && node.messages.size > 1) {
-                                TextButton(onClick = { preview = node }) {
-                                    Text(if (node.currentMessage.isRpOpening) "开场白 ${node.selectIndex + 1}/${node.messages.size}" else "版本与拼稿")
+                            } else {
+                                var clicked by remember(original.id, original.parts, loading) { mutableStateOf(false) }
+                                val actionable = active && !clicked
+                                if (actionable && story != null) {
+                                    Text(options.heading, style = MaterialTheme.typography.titleSmall)
+                                    options.options.forEachIndexed { number, option ->
+                                        androidx.compose.material3.OutlinedButton(
+                                            onClick = {
+                                                if (!clicked) {
+                                                    val template = story.extensions.rules.firstOrNull { it.enabled && it.choiceTemplate }
+                                                    val line = RpExtensionEngine.choiceLine(story, option)
+                                                    if (template?.choiceDraft == true) onClickSuggestion(line)
+                                                    else clicked = onStoryChoice(original.id, line, !template?.choiceSpeaker.isNullOrBlank(), null)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text("${number + 1}  $option", Modifier.fillMaxWidth()) }
+                                    }
+                                    if (options.tips.isNotBlank()) Text(options.tips, style = MaterialTheme.typography.bodySmall)
+                                } else if (clicked || conversation.messageNodes.getOrNull(index + 1)?.currentMessage?.isRpDirection == true) {
+                                    Text("已选定剧情走向", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -672,6 +732,7 @@ private fun ChatListNormal(
             // 导出对话框
             ChatExportSheet(
                 visible = showExportSheet,
+                reading = reading,
                 onDismissRequest = {
                     showExportSheet = false
                     selectedItems.clear()
@@ -726,29 +787,66 @@ private fun ChatLoadingIndicator(processingStatus: String?, modifier: Modifier =
     }
 }
 
-private data class RpRendered(
+internal data class RpRendered(
     val parts: List<UIMessagePart>,
     val status: List<String>,
     val choices: RpExtensionEngine.Choices?,
     val warnings: List<String>,
 )
 
-private suspend fun renderStory(
+internal suspend fun renderStory(
     config: me.rerere.rikkahub.data.rp.RpConfig,
-    message: me.rerere.ai.ui.UIMessage,
+    originalMessage: me.rerere.ai.ui.UIMessage,
     depth: Int,
 ): RpRendered? {
+    val message = listOf(originalMessage)
+        .transformThinkTags(kotlin.time.Clock.System.now(), generationFinished = true).single()
     if (message.role !in listOf(me.rerere.ai.core.MessageRole.USER, me.rerere.ai.core.MessageRole.ASSISTANT)) return null
     val user = message.role == me.rerere.ai.core.MessageRole.USER
     val status = mutableListOf<String>()
     val warnings = linkedSetOf<String>()
-    var choices: RpExtensionEngine.Choices? = null
-    val parts = message.parts.map { part ->
+    val ext = config.extensions
+    val combine = (!user && ext.directMarkup) || (ext.rulesEnabled && ext.visualRulesEnabled && ext.rules.any {
+        it.enabled && it.display && (if (user) it.user else it.assistant)
+    })
+    // A tag can span adjacent chunks of a completed reply. Preserve tool, reasoning,
+    // attachment and metadata boundaries, and never mutate stored/request parts.
+    val source = if (!combine) message.parts else buildList<UIMessagePart> {
+        var index = 0
+        while (index < message.parts.size) {
+            val first = message.parts[index++]
+            if (first !is UIMessagePart.Text || first.metadata != null) {
+                add(first)
+                continue
+            }
+            val start = index - 1
+            while (index < message.parts.size) {
+                val next = message.parts[index] as? UIMessagePart.Text ?: break
+                if (next.metadata != null) break
+                index++
+            }
+            if (index == start + 1) add(first)
+            else add(first.copy(text = message.parts.subList(start, index).joinToString("") {
+                (it as UIMessagePart.Text).text
+            }))
+        }
+    }
+    val lastText = (message.parts.lastOrNull() as? UIMessagePart.Text)?.text
+    val native = if (config.enabled && ext.choicesEnabled && RpNativeStory.eligible(message) && lastText != null)
+        RpNativeStory.choices(RpNativeStory.stripPlaceholder(lastText)) else null
+    var choices = native
+    val parts = source.mapIndexed { index, part ->
         if (part !is UIMessagePart.Text) part else {
-            val view = RpExtensionEngine.viewCompatible(config, part.text, user, depth = depth)
+            val raw = when {
+                index != source.lastIndex || user -> part.text
+                native != null -> part.text.removeSuffix(checkNotNull(lastText)) + native.text
+                config.enabled && ext.statusEnabled && ext.mvu.enabled -> RpNativeStory.stripPlaceholder(part.text)
+                else -> part.text
+            }
+            val view = RpExtensionEngine.viewCompatible(config, raw, user, depth = depth)
             view.status?.let { status.add(it) }
             warnings.addAll(view.warnings)
-            val result = if (user || choices != null) null else RpExtensionEngine.choices(config, view.text)
+            val result = if (!RpNativeStory.eligible(message) || choices != null) null else RpExtensionEngine.choices(config, view.text)
             if (result != null) choices = result
             val text = result?.text ?: view.text
             val displayed = if (!user && config.extensions.directMarkup) {

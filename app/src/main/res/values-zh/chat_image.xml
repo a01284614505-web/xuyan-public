@@ -1,0 +1,18 @@
+<resources>
+    <string name="chat_image_generate">生成图片</string>
+    <string name="chat_image_notice">仅将预览文字发送给此服务商生成一张图片。请检查隐私信息，取消也可能收费。尺寸支持因模型而异，不支持负面提示词。</string>
+    <string name="chat_image_prompt">画面描述</string>
+    <string name="chat_image_character">添加角色描述</string>
+    <string name="chat_image_scene">添加场景</string>
+    <string name="chat_image_style">风格</string>
+    <string name="chat_image_positive">正面提示词</string>
+    <string name="chat_image_size">尺寸</string>
+    <string name="chat_image_save">为此模型保存风格、正面提示词和尺寸</string>
+    <string name="chat_image_saved">预设已保存在本机</string>
+    <string name="chat_image_preview">将发送的完整提示词</string>
+    <string name="chat_image_unavailable">请在图片生成页选择已启用的 OpenAI 兼容服务商的图片模型，需支持 /images/generations。</string>
+    <string name="chat_image_changed">会话忙碌或会话、模型已变更，未添加图片。请重新打开确认。</string>
+    <string name="chat_image_invalid">未返回可用图片。需为不超过 36 MiB 的 PNG、JPEG 或 WebP。</string>
+    <string name="chat_image_failed">生成或保存失败。重试前请检查会话、服务权限、尺寸及存储空间。</string>
+    <string name="chat_image_review">预览</string>
+</resources>

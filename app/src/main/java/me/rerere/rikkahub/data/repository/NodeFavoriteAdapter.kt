@@ -9,6 +9,7 @@ import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.buildFavoritePreview
 import me.rerere.rikkahub.data.model.favoriteTextSnapshot
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 
 object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
     override val type: FavoriteType = FavoriteType.NODE
@@ -42,8 +43,8 @@ object NodeFavoriteAdapter : FavoriteAdapter<NodeFavoriteTarget> {
             type = type.value,
             refKey = buildRefKey(target),
             refJson = JsonInstant.encodeToString(ref),
-            snapshotJson = JsonInstant.encodeToString(message.favoriteTextSnapshot()),
-            metaJson = JsonInstant.encodeToString(meta),
+            snapshotJson = JsonInstant.encodeToString(message.favoriteTextSnapshot()).replaceLoneSurrogates(),
+            metaJson = JsonInstant.encodeToString(meta).replaceLoneSurrogates(),
             createdAt = now,
             updatedAt = now,
         )

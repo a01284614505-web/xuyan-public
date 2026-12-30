@@ -1,5 +1,6 @@
 package me.rerere.ai.provider.providers.openai
 
+import me.rerere.ai.provider.providers.streamFailure
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -179,8 +180,8 @@ class ResponseAPI(
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
-                trySend(chunk).onFailure { e ->
-                    Log.w(TAG, "onEvent: chunk dropped (${e?.message})")
+                trySend(chunk).onFailure {
+                    Log.w(TAG, "onEvent: channel closed")
                 }
             }
         }
@@ -203,24 +204,11 @@ class ResponseAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                var exception = t
-
-                Log.w(TAG, "onFailure: ${t?.javaClass?.simpleName}, HTTP ${response?.code}")
-                if (logPayloads) t?.printStackTrace()
-
-                val bodyRaw = response?.body?.stringSafe()
-                try {
-                    if (!bodyRaw.isNullOrBlank()) {
-                        val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        exception = bodyElement.parseErrorDetail()
-                        if (logPayloads) Log.i(TAG, "onFailure: $exception")
-                    }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse response (${e.javaClass.simpleName})")
-                    if (logPayloads) e.printStackTrace()
-                } finally {
-                    close(exception)
-                }
+                Log.w(TAG, "Stream failed: ${t?.javaClass?.simpleName}, HTTP ${response?.code}")
+                close(streamFailure(t, response?.code) {
+                    val body = response?.body?.stringSafe()
+                    if (body.isNullOrBlank()) null else Json.parseToJsonElement(body).parseErrorDetail()
+                })
             }
 
             override fun onClosed(eventSource: EventSource) {
@@ -259,21 +247,28 @@ class ResponseAPI(
                 if (params.maxTokens != null) put("max_output_tokens", params.maxTokens)
             }
 
-            // system instructions
-            val systemPrompt = messages.firstOrNull { it.role == MessageRole.SYSTEM }
-                ?.parts?.filterIsInstance<UIMessagePart.Text>()?.joinToString("\n") { it.text }
+            // Keep the conventional single prompt transport. RP may place instructions
+            // after examples/history; those must stay at their original input positions.
             val systemRole = capabilities.systemMessageRole
-            if (systemPrompt != null && systemRole == null) put("instructions", systemPrompt)
-
-            // messages
+            val single = messages.singleOrNull { it.role == MessageRole.SYSTEM }
+            val merge = params.responsesMergeSystems && systemRole == null
+            val legacy = single != null && !single.isSynthetic
+            val prefix = when {
+                merge -> messages.filter { it.role == MessageRole.SYSTEM }
+                legacy -> listOfNotNull(single)
+                systemRole != null -> emptyList()
+                else -> messages.takeWhile { it.role == MessageRole.SYSTEM }
+            }
+            val input = if (legacy || merge) messages.filterNot { it.role == MessageRole.SYSTEM }
+                else messages.drop(prefix.size)
+            val instructions = prefix.map { it.systemText() }
+                .filter { prefix.size == 1 || it.isNotBlank() }.joinToString("\n\n")
+            if (prefix.isNotEmpty() && systemRole == null) put("instructions", instructions)
             putJsonArray("input") {
-                if (!systemPrompt.isNullOrEmpty() && systemRole != null) {
-                    add(buildJsonObject {
-                        put("role", systemRole)
-                        put("content", systemPrompt)
-                    })
+                if (legacy && systemRole != null && instructions.isNotEmpty()) {
+                    addSystemItem(systemRole, instructions)
                 }
-                buildMessages(messages).forEach { add(it) }
+                buildMessages(input, systemRole ?: "system").forEach { add(it) }
             }
 
             // reasoning
@@ -347,7 +342,17 @@ class ResponseAPI(
             .let { applyPersistentReasoning(it, params, stream) }
     }
 
-    internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
+    private fun UIMessage.systemText() =
+        parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+
+    private fun JsonArrayBuilder.addSystemItem(role: String, text: String) {
+        add(buildJsonObject {
+            put("role", role)
+            put("content", text)
+        })
+    }
+
+    internal fun buildMessages(messages: List<UIMessage>, systemRole: String = "system") = buildJsonArray {
         messages
             .map { it.withoutPersistentRunTransport() }
             .map { message ->
@@ -360,7 +365,7 @@ class ResponseAPI(
                 })
             }
             .filter { message ->
-                message.role != MessageRole.SYSTEM && (
+                message.role == MessageRole.SYSTEM || (
                     message.isValidToUpload() || message.parts.any { part ->
                         part is UIMessagePart.Reasoning &&
                             part.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent != null
@@ -368,7 +373,10 @@ class ResponseAPI(
                     )
             }
             .forEach { message ->
-                if (message.role == MessageRole.ASSISTANT) {
+                if (message.role == MessageRole.SYSTEM) {
+                    val text = message.systemText()
+                    if (text.isNotBlank()) addSystemItem(systemRole, text)
+                } else if (message.role == MessageRole.ASSISTANT) {
                     addAssistantItems(message)
                 } else {
                     addUserItems(message)
@@ -495,7 +503,6 @@ class ResponseAPI(
                                                     put("type", "input_image")
                                                     put("image_url", encoded.base64)
                                                 }.onFailure {
-                                                    it.printStackTrace()
                                                     put("type", "input_text")
                                                     put("text", "Error: Failed to encode image to base64")
                                                 }
@@ -589,7 +596,6 @@ class ResponseAPI(
                                         put("type", "input_image")
                                         put("image_url", encodedImage.base64)
                                     }.onFailure {
-                                        it.printStackTrace()
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
                                     }

@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.ui.components.richtext.MarkdownExtensions
+
 private val ListMarkerRegex = Regex("^ {0,3}([-*+]|\\d{1,9}[.)])\\s")
 private val DetailsTagRegex = Regex("(?i)</?details\\b[^>]*>")
 private val FenceRegex = Regex("^ {0,3}(`{3,}|~{3,})")
@@ -11,6 +14,10 @@ private val FenceRegex = Regex("^ {0,3}(`{3,}|~{3,})")
  * 每段内容原样保留。
  */
 fun splitMarkdownParagraphs(text: String): List<String> {
+    // Document-level footnotes and nested container blocks must share one renderer.
+    // Ordinary paragraphs keep the user's existing split-bubble preference.
+    if (text.isNotBlank() && MarkdownExtensions.mayHaveExtensions(text))
+        return listOf(text)
     val chunks = mutableListOf<MutableList<String>>()
     var current: MutableList<String>? = null
     // 当前所在代码块的围栏，比如 ``` 或 ~~~~
@@ -76,4 +83,29 @@ fun splitMarkdownParagraphs(text: String): List<String> {
         current = chunk
     }
     return chunks.map { it.joinToString("\n") }
+}
+
+/** Join only adjacent metadata-free display Text when a document extension crosses chunks.
+ * Tool, reasoning, attachment and provider metadata boundaries remain independent.
+ */
+internal fun coalesceMarkdownDisplayParts(parts: List<UIMessagePart>, rp: Boolean): List<UIMessagePart> = buildList {
+    var index = 0
+    while (index < parts.size) {
+        val first = parts[index++]
+        if (first !is UIMessagePart.Text || first.metadata != null) {
+            add(first)
+            continue
+        }
+        val start = index - 1
+        while (index < parts.size) {
+            val next = parts[index] as? UIMessagePart.Text ?: break
+            if (next.metadata != null) break
+            index++
+        }
+        if (index == start + 1) { add(first); continue }
+        val run = parts.subList(start, index)
+        val combined = run.joinToString("") { (it as UIMessagePart.Text).text }
+        if (rp || MarkdownExtensions.mayHaveExtensions(combined)) add(first.copy(text = combined))
+        else addAll(run)
+    }
 }

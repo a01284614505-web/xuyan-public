@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rp_stale_checkpoint_title">剧情摘要待更新</string>
+    <string name="rp_stale_checkpoint_hint">较早剧情已发生变化。旧摘要保留供阅读，但不再发送给模型；可重新压缩最新摘要。</string>
+</resources>

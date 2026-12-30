@@ -5,6 +5,8 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import kotlin.time.Instant
 
@@ -28,38 +30,75 @@ class ThinkTagTransformerTest {
     }
 
     @Test
-    fun `native reasoning should prevent fallback tag parsing`() {
-        val nativeReasoning = UIMessagePart.Reasoning("native reasoning")
-        val text = UIMessagePart.Text("answer mentions <think> without a closing tag")
-        val message = UIMessage(
-            role = MessageRole.ASSISTANT,
-            parts = listOf(nativeReasoning, text),
-        )
-
+    fun `native reasoning does not bypass tagged text transport`() {
+        val native = UIMessagePart.Reasoning("native reasoning")
+        val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            native, UIMessagePart.Text("story <thinking>transport</thinking> next"),
+        ))
         val result = listOf(message).transformThinkTags(now, generationFinished = true).single()
-
-        assertEquals(listOf(nativeReasoning, text), result.parts)
+        assertEquals(listOf("native reasoning", "transport"), result.parts.filterIsInstance<UIMessagePart.Reasoning>().map { it.reasoning })
+        assertEquals("story  next", result.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
     }
 
     @Test
-    fun `later think tags should remain visible`() {
-        val result = transform("<think>reason</think>answer <think>literal")
-
-        assertEquals("reason", result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
-        assertEquals("answer <think>literal", result.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    fun `multi and nested tags preserve ordinary story order`() {
+        val result = transform("opening <think>one <thinking>nested</thinking></think> middle <thinking>two</thinking> end")
+        assertEquals(listOf("opening ", " middle ", " end"), result.parts.filterIsInstance<UIMessagePart.Text>().map { it.text })
+        assertEquals(2, result.parts.filterIsInstance<UIMessagePart.Reasoning>().size)
     }
 
     @Test
-    fun `think tag in a later text part should be preserved`() {
-        val parts = listOf(
-            UIMessagePart.Text("visible answer"),
-            UIMessagePart.Text("<think>literal"),
-        )
-        val message = UIMessage(role = MessageRole.ASSISTANT, parts = parts)
+    fun `every adjacent text cut produces the same visible story`() {
+        val raw = "<thinking>first</thinking>正文<think>second</think>继续"
+        val message = UIMessage.assistant(raw)
+        for (cut in 0..raw.length) {
+            val input = message.copy(parts = listOf(UIMessagePart.Text(raw.substring(0, cut)), UIMessagePart.Text(raw.substring(cut))))
+            val output = listOf(input).transformThinkTags(now, true).single()
+            assertEquals("正文继续", output.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
+            assertEquals(listOf("first", "second"), output.parts.filterIsInstance<UIMessagePart.Reasoning>().map { it.reasoning })
+            assertEquals(raw, input.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text })
+        }
+    }
 
-        val result = listOf(message).transformThinkTags(now, generationFinished = true).single()
+    @Test
+    fun `orphan close and unfinished open are isolated without hiding defined following story`() {
+        val orphan = transform("ambiguous prefix</thinking>visible story")
+        assertEquals("visible story", orphan.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        assertTrue(orphan.parts.filterIsInstance<UIMessagePart.Reasoning>().single().metadata!!.containsKey(MALFORMED_THINK_TAG))
+        val open = transform("visible first <think>ambiguous tail")
+        assertEquals("visible first ", open.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        assertTrue(open.parts.filterIsInstance<UIMessagePart.Reasoning>().single().metadata!!.containsKey(MALFORMED_THINK_TAG))
+    }
 
-        assertEquals(parts, result.parts)
+    @Test
+    fun `partial tags stay out of streaming text but literal code and character thoughts are retained`() {
+        val raw = "story<thi"
+        val streaming = listOf(UIMessage.assistant(raw)).transformThinkTags(now, false).single()
+        assertEquals("story", streaming.parts.filterIsInstance<UIMessagePart.Text>().single().text)
+        val literal = "普通角色内心独白。 `<think>`\n\n~~~html\n<thinking>literal</thinking>\n~~~"
+        assertEquals(listOf(UIMessagePart.Text(literal)), transform(literal).parts)
+    }
+
+    @Test
+    fun `provider metadata does not break a tag and survives visible spans`() {
+        val firstMeta = kotlinx.serialization.json.JsonObject(mapOf("fixture" to kotlinx.serialization.json.JsonPrimitive(1)))
+        val secondMeta = kotlinx.serialization.json.JsonObject(mapOf("fixture" to kotlinx.serialization.json.JsonPrimitive(2)))
+        val message = UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Text("visible<thi", firstMeta),
+            UIMessagePart.Text("nking>transport</thinking>next", secondMeta),
+        ))
+        val result = listOf(message).transformThinkTags(now, true).single()
+        assertEquals(listOf(UIMessagePart.Text("visible", firstMeta), UIMessagePart.Text("next", secondMeta)),
+            result.parts.filterIsInstance<UIMessagePart.Text>())
+        assertEquals("transport", result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+    }
+
+    @Test
+    fun `final truncated closing marker quarantines ambiguous prefix`() {
+        val result = transform("ambiguous prefix</think")
+        assertTrue(result.parts.filterIsInstance<UIMessagePart.Text>().isEmpty())
+        assertTrue(result.parts.filterIsInstance<UIMessagePart.Reasoning>().single().metadata!!.containsKey(MALFORMED_THINK_TAG))
+        assertEquals("literal <", transform("literal <").parts.filterIsInstance<UIMessagePart.Text>().single().text)
     }
 
     @Test

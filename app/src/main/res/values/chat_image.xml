@@ -1,0 +1,18 @@
+<resources>
+    <string name="chat_image_generate">Generate image</string>
+    <string name="chat_image_notice">Sends only the preview text to this provider for one image. Check for private information. Charges may apply even if canceled. Size support varies. Negative prompts are unavailable.</string>
+    <string name="chat_image_prompt">Describe the image</string>
+    <string name="chat_image_character">Add character description</string>
+    <string name="chat_image_scene">Add scene</string>
+    <string name="chat_image_style">Style</string>
+    <string name="chat_image_positive">Positive prompt</string>
+    <string name="chat_image_size">Size</string>
+    <string name="chat_image_save">Save style, positive prompt and size for this model</string>
+    <string name="chat_image_saved">Preset saved locally</string>
+    <string name="chat_image_preview">Full prompt to send</string>
+    <string name="chat_image_unavailable">Select an image model from an enabled OpenAI-compatible provider in Image Generation. It must support /images/generations.</string>
+    <string name="chat_image_changed">Chat busy, or chat or model changed. No image added. Reopen to review.</string>
+    <string name="chat_image_invalid">No usable image returned. Expected PNG, JPEG or WebP up to 36 MiB.</string>
+    <string name="chat_image_failed">Generation or saving failed. Check the chat, provider access, size and storage before trying again.</string>
+    <string name="chat_image_review">Review</string>
+</resources>

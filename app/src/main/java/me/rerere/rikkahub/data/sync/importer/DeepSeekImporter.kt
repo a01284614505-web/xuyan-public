@@ -19,13 +19,13 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.sync.readBackupEntry
+import me.rerere.rikkahub.data.sync.validateBackupEntries
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.guessMimeTypeFromFileName
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.util.UUID
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
@@ -33,7 +33,7 @@ import kotlin.time.Instant as KotlinInstant
 
 /** DeepSeek export v3: one JSON file per session, with optional binary attachments. */
 object DeepSeekImporter {
-    private const val MAX_ENTRY_SIZE = 64 * 1024 * 1024
+    private const val MAX_ENTRY_SIZE = 64L * 1024 * 1024
 
     suspend fun importStreaming(
         file: File,
@@ -50,6 +50,7 @@ object DeepSeekImporter {
         var empty = 0
         var missingAttachments = 0
         ZipFile(file).use { zip ->
+            zip.validateBackupEntries()
             val manifest = zip.readObject("manifest.json")
             require((manifest["export_format_version"] as? JsonPrimitive)?.intOrNull == 3) {
                 "Unsupported DeepSeek export format (expected version 3)"
@@ -60,16 +61,18 @@ object DeepSeekImporter {
             }.toList()
             require(entries.isNotEmpty()) { "No chat sessions found in DeepSeek export" }
 
+            val seenSessionIds = hashSetOf<String>()
             entries.forEach { entry ->
                 currentCoroutineContext().ensureActive()
                 val session = zip.readObject(entry.name)
                 val sessionId = session["id"].text?.takeIf { it.isNotBlank() }
                     ?: error("DeepSeek session has no id: ${entry.name}")
+                require(seenSessionIds.add(sessionId)) { "Duplicate DeepSeek session id" }
                 val rawMessages = session["messages"] as? JsonArray
                     ?: error("DeepSeek session has no messages: ${entry.name}")
                 val messages = rawMessages.map { element ->
                     element as? JsonObject ?: error("Invalid DeepSeek message")
-                }.associateBy { it["id"].text ?: error("DeepSeek message has no id") }
+                }.associateBy { it["id"].text?.takeIf(String::isNotBlank) ?: error("DeepSeek message has no id") }
                 require(messages.size == rawMessages.size) { "Duplicate DeepSeek message id" }
                 if (messages.isEmpty()) {
                     empty++
@@ -114,7 +117,7 @@ object DeepSeekImporter {
                                     if (!savedFiles.containsKey(path)) {
                                         val binary = zip.getEntry(path)?.takeUnless { it.isDirectory }
                                         savedFiles[path] = binary?.let {
-                                            saveAttachment(DeepSeekAttachment(name, mime, zip.readBytes(it)))
+                                            saveAttachment(DeepSeekAttachment(name, mime, zip.readBackupEntry(it, MAX_ENTRY_SIZE)))
                                         }
                                     }
                                     savedFiles[path]
@@ -122,7 +125,7 @@ object DeepSeekImporter {
                                 if (url.isNullOrBlank()) {
                                     missingAttachments++
                                     parts += UIMessagePart.Text(formatMissingAttachment(name))
-                                } else if ((attachment["is_image"] as? JsonPrimitive)?.booleanOrNull == true) {
+                                } else if (mime.startsWith("image/") && (attachment["is_image"] as? JsonPrimitive)?.booleanOrNull == true) {
                                     parts += UIMessagePart.Image(url)
                                 } else {
                                     parts += UIMessagePart.Document(url = url, fileName = name, mime = mime)
@@ -223,27 +226,11 @@ object DeepSeekImporter {
         return path.asReversed()
     }
 
-    private fun ZipFile.readObject(path: String): JsonObject {
+    private suspend fun ZipFile.readObject(path: String): JsonObject {
         val entry = getEntry(path) ?: error("Invalid DeepSeek export: $path not found")
-        return JsonInstant.parseToJsonElement(readBytes(entry).decodeToString()) as? JsonObject
+        val text = readBackupEntry(entry, MAX_ENTRY_SIZE).decodeToString(throwOnInvalidSequence = true)
+        return JsonInstant.parseToJsonElement(text) as? JsonObject
             ?: error("Invalid DeepSeek export: $path is not an object")
-    }
-
-    private fun ZipFile.readBytes(entry: ZipEntry): ByteArray {
-        require(entry.size <= MAX_ENTRY_SIZE) { "DeepSeek archive entry is too large: ${entry.name}" }
-        return getInputStream(entry).use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var total = 0
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                total += count
-                require(total <= MAX_ENTRY_SIZE) { "DeepSeek archive entry is too large: ${entry.name}" }
-                output.write(buffer, 0, count)
-            }
-            output.toByteArray()
-        }
     }
 
     private val JsonElement?.text: String?

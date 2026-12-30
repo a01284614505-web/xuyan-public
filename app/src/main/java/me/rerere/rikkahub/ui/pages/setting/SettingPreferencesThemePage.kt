@@ -44,10 +44,12 @@ import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.hooks.rememberAmoledDarkMode
 import me.rerere.rikkahub.ui.hooks.rememberColorMode
-import me.rerere.rikkahub.ui.theme.BOOK_THEME_ID
+import me.rerere.rikkahub.ui.theme.ReadingTheme
+import me.rerere.rikkahub.ui.theme.PresetThemes
+import me.rerere.rikkahub.ui.theme.selectLayout
+import me.rerere.rikkahub.ui.theme.paletteFor
 import me.rerere.rikkahub.ui.theme.readingBodyStyle
 import me.rerere.rikkahub.ui.theme.ColorMode
-import me.rerere.rikkahub.ui.theme.GLASS_THEME_ID
 import me.rerere.rikkahub.ui.theme.MIN_BLUR_SDK
 import me.rerere.rikkahub.ui.theme.LocalReadingTheme
 import me.rerere.rikkahub.ui.theme.readingBackdrop
@@ -65,6 +67,8 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
     var colorMode by rememberColorMode()
     val display = settings.displaySetting
     val reading = LocalReadingTheme.current
+    val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val paletteId = settings.paletteFor()
     val bodyFont = rememberChatFontFamily(display)
     var showFontSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -97,16 +101,35 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
         ) {
             item("presets") {
                 CardGroup {
-                    formItem(headlineContent = { Text("界面布局") }) {
+                    formItem(headlineContent = { Text("界面样式") }) {
                         ConnectedChoiceButtons(
-                            options = listOf("书页", "玻璃"),
-                            selected = if (reading.glass) "玻璃" else if (reading.active) "书页" else "",
-                            onSelect = { selected ->
-                                val themeId = if (selected == "玻璃") GLASS_THEME_ID else BOOK_THEME_ID
-                                vm.updateSettings { it.copy(themeId = themeId, dynamicColor = false) }
+                            options = listOf(ReadingTheme.STANDARD, ReadingTheme.BOOK, ReadingTheme.GLASS),
+                            selected = reading,
+                            onSelect = { layout ->
+                                vm.updateSettings { it.selectLayout(layout) }
                             },
-                        ) { name, selected -> ConnectedChoiceLabel(text = name, selected = selected) }
+                        ) { layout, selected ->
+                            val label = when (layout) {
+                                ReadingTheme.BOOK -> "书页"
+                                ReadingTheme.GLASS -> "玻璃"
+                                ReadingTheme.STANDARD -> "续言原版"
+                            }
+                            ConnectedChoiceLabel(text = label, selected = selected)
+                        }
                     }
+                    item(
+                        onClick = { navController.navigate(Screen.SettingTheme) },
+                        headlineContent = { Text("全局配色") },
+                        supportingContent = {
+                            val preset = PresetThemes.firstOrNull { it.id == paletteId }
+                            when {
+                                settings.dynamicColor && dynamicAvailable -> Text("跟随系统动态色")
+                                preset != null -> preset.name()
+                                else -> Text(settings.customThemes.firstOrNull { it.id == paletteId }?.name.orEmpty())
+                            }
+                        },
+                        trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
+                    )
                     formItem(headlineContent = { Text("明暗外观") }) {
                         ConnectedChoiceButtons(
                             options = ColorMode.entries,
@@ -181,15 +204,13 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
                 CardGroup {
                     switchItem(
                         checked = settings.dynamicColor,
-                        onCheckedChange = { vm.updateSettings { latest -> latest.copy(dynamicColor = it) } },
+                        onCheckedChange = { enabled ->
+                            vm.updateSettings { latest ->
+                                latest.selectLayout(reading).copy(dynamicColor = enabled)
+                            }
+                        },
                         supportingContent = { Text(stringResource(R.string.setting_page_dynamic_color_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_dynamic_color)) },
-                    )
-                    item(
-                        onClick = { navController.navigate(Screen.SettingTheme) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_theme_setting)) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_theme_setting_desc)) },
-                        trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                     )
                     switchItem(
                         checked = amoledDarkMode,

@@ -191,6 +191,8 @@ sealed class UIMessagePart {
         // 本地执行的起止时间，只统计真正运行工具的耗时；拒绝、问答和旧消息都为空
         val startedAt: Instant? = null,
         val finishedAt: Instant? = null,
+        // Local UI state only, never sent as provider tool output.
+        val clientProgress: String? = null,
     ) : UIMessagePart() {
         /** Whether the tool has been executed (has output) */
         val isExecuted: Boolean get() = output.isNotEmpty()
@@ -216,6 +218,7 @@ sealed class UIMessagePart {
                 metadata = if (other.metadata != null) other.metadata else metadata,
                 startedAt = startedAt,
                 finishedAt = finishedAt,
+                clientProgress = clientProgress ?: other.clientProgress,
             )
         }
     }

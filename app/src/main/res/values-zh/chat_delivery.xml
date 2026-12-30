@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_delivery_queue">普通 · 排队</string>
+    <string name="chat_delivery_realtime">实时 · 插话</string>
+    <string name="chat_delivery_stop">停止</string>
+    <string name="chat_delivery_persistent_queue">当前模型仅支持普通排队。</string>
+    <string name="chat_delivery_rp_queue">RP 默认排队；可在助手设置中明确允许消息模式。</string>
+</resources>

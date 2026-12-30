@@ -1,0 +1,9 @@
+<resources>
+    <string name="rp_native_send">Tap to send your choice</string>
+    <string name="rp_native_choices">Story choices</string>
+    <string name="rp_native_status">Story status and MVU variables</string>
+    <string name="rp_native_help">Tap a choice to send its exact text, or type your own reply. Legacy templates keep their draft or speaker settings.</string>
+    <string name="rp_native_rules">MVU field rules</string>
+    <string name="rp_native_rule_help">Required paths use integer, number, boolean or string. Use min and max for numbers or maxLength for strings. {} clears rules.</string>
+    <string name="rp_native_invalid">Check JSON paths, types and limits.</string>
+</resources>

@@ -154,6 +154,7 @@ internal object RpStaticBeauty {
             }
             result.append(transformed, cursor, next)
             val safe = sanitize(transformed.substring(next + start.length, nextEnd))
+            require(safe.isNotBlank()) { "No safe presentation content remains" }
             val bytes = safe.toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_BYTES)
             result.append("\n\n~~~").append(LANGUAGE).append("\n")
@@ -195,11 +196,16 @@ internal object RpStaticBeauty {
                 " ".repeat(line.length)
             } else inlineCode.replace(line) { " ".repeat(it.value.length) }
         }
+        // Native disclosure blocks keep Markdown bodies and independent fold state.
+        val readable = StringBuilder(masked)
+        for (range in RpReadableMarkup.nativeFoldRanges(source)) {
+            for (index in range) if (readable[index] != '\n') readable.setCharAt(index, ' ')
+        }
         val parser = Parser.htmlParser().setTrackPosition(true)
-        val doc = Jsoup.parse(masked, "", parser)
+        val doc = Jsoup.parse(readable.toString(), "", parser)
         require(doc.getAllElements().size <= 4096)
         val roots = setOf("style", "div", "section", "article", "main", "aside", "header", "footer",
-            "figure", "details", "table", "svg", "progress", "meter")
+            "figure", "table", "svg", "progress", "meter")
         val candidates = doc.getAllElements().mapNotNull { el ->
             if (el.normalName() !in roots || !el.sourceRange().isTracked || !el.endSourceRange().isTracked) return@mapNotNull null
             val start = el.sourceRange().startPos()
@@ -313,7 +319,14 @@ internal object RpStaticBeauty {
         val original = Jsoup.parseBodyFragment(fragment)
         require(original.getAllElements().size <= 2048)
         val css = original.select("style").take(8).joinToString("\n") { stylesheet(it.data()) }
-        original.select("style,script,iframe,object,embed,math,canvas,video,audio,form,input,button,textarea,select,template,meta,link,base,img").remove()
+        // Static/Helper cards keep a readable alt placeholder rather than silently
+        // losing embedded images. No resource loading is granted to the WebView.
+        original.select("title").forEach { it.tagName("p") }
+        original.select("img").forEach { image ->
+            image.after(org.jsoup.nodes.TextNode("[" + image.attr("alt").take(160).ifBlank { "图片" } + " · 图片未加载]"))
+            image.remove()
+        }
+        original.select("style,script,iframe,object,embed,math,canvas,video,audio,form,input,button,textarea,select,template,meta,link,base").remove()
         RpStaticSvg.prepare(original)
         val clean = Cleaner(safelist).clean(original)
         clean.outputSettings(Document.OutputSettings().prettyPrint(false))

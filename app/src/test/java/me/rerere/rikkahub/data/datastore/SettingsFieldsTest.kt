@@ -126,7 +126,10 @@ private val SAMPLE = Settings(
     customThemes = listOf(CustomTheme(id = "theme", name = "Theme")),
     developerMode = true,
     displaySetting = DisplaySetting(userNickname = "me"),
-    networkSetting = NetworkSetting(userAgent = "agent"),
+    networkSetting = NetworkSetting(userAgent = "agent", subagents = me.rerere.rikkahub.data.ai.subagents.SubagentSettings(
+        enabled = true, concurrency = me.rerere.rikkahub.data.ai.subagents.SubagentConcurrency.UNLIMITED,
+        customConcurrency = 9, tasksPerBatch = 13, taskTimeoutSeconds = 321,
+    )),
     favoriteModels = listOf(id(30)),
     chatModelId = id(1),
     fastModelId = id(2),
@@ -149,6 +152,7 @@ private val SAMPLE = Settings(
     autoCompressThreshold = 0.9f,
     assistantId = id(20),
     providers = listOf(ProviderSetting.OpenAI(id = id(31), name = "Provider")),
+    retainedLegacyProviderIds = setOf(id(31)),
     assistants = listOf(Assistant(id = id(20), name = "Assistant")),
     assistantTags = listOf(Tag(id = id(7), name = "tag")),
     searchServices = listOf(
@@ -207,6 +211,7 @@ private val STORED_KEYS = setOf(
     "enable_auto_compress",
     "auto_compress_threshold",
     "providers",
+    "retained_legacy_provider_ids",
     "select_assistant",
     "assistants",
     "assistant_tags",

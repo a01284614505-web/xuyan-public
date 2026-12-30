@@ -1942,4 +1942,7 @@
   <string name="chat_page_recompress">Recompress</string>
   <string name="chat_page_compress_use_latest">This checkpoint is already included in a newer summary. Recompress the latest checkpoint instead.</string>
   <string name="chat_page_compress_invalid_summary">The model did not return a complete structured summary. The existing history and summary were kept. Please try again.</string>
+  <string name="setting_display_page_follow_reply">Follow replies after sending</string>
+  <string name="setting_display_page_follow_reply_desc">Turn off to pin your message at the top. Scroll up to pause following.</string>
+  <string name="chat_page_export_image_too_long">Image too long. Export fewer messages at a time.</string>
 </resources>

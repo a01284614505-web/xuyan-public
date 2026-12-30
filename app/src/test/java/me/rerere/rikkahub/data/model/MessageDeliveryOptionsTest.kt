@@ -60,4 +60,21 @@ class MessageDeliveryOptionsTest {
         assertEquals(5, corrupted.maxBubbles)
         assertEquals(5000L, corrupted.delayMs())
     }
+
+    @Test fun oneRealtimePreferenceDoesNotOverrideRpPermissionOrUnsupportedPersistentModel() {
+        val off = MessageDeliveryOptions()
+        assertFalse(off.realtimeEnabled(false))
+        val enabled = off.copy(realtime = true)
+        assertTrue(enabled.realtimeEnabled(false))
+        assertFalse(enabled.realtimeEnabled(true))
+        assertFalse(enabled.realtimeAvailable(true))
+        assertFalse(enabled.realtimeEnabled(false, persistentReasoning = true))
+        assertFalse(enabled.copy(continuous = true).enabled(false, persistentReasoning = true))
+        assertTrue(enabled.copy(rpContinuous = true).realtimeEnabled(true))
+        assertFalse(enabled.copy(rpContinuous = true).realtimeEnabled(true, persistentReasoning = true))
+        // Unsupported model uses normal queue without erasing preference for a later model.
+        assertTrue(enabled.realtime)
+        assertTrue(enabled.realtimeEnabled(false, persistentReasoning = false))
+    }
+
 }

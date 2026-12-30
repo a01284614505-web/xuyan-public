@@ -137,8 +137,14 @@ class RequestBudgetTest {
         assertNull(actualContextTokens(history, Model()))
         assertNull(actualContextTokens(history + UIMessage.user("summary").copy(isContextCheckpoint = true), model))
         val bubble = UIMessage.assistant("second").copy(modelId = model.id, sequenceId = measured.id)
-        assertEquals(800L, actualContextTokens(history + bubble, model))
-        assertNull(actualContextTokens(history + UIMessage.user("summary").copy(isContextCheckpoint = true) + bubble, model))
+        val split = history.dropLast(1) + measured.copy(sequenceId = measured.id)
+        assertEquals(800L, actualContextTokens(split + bubble, model))
+        assertNull(actualContextTokens(split + bubble.copy(stepCount = 2, usage = measured.usage), model))
+        assertNull(actualContextTokens(split + UIMessage.user("next") + bubble, model))
+        assertNull(actualContextTokens(split + bubble.copy(lastUsage = me.rerere.ai.core.TokenUsage(
+            promptTokens = 0, completionTokens = 0)), model))
+        assertNull(actualContextTokens(listOf(measured.copy(sequenceId = measured.id, lastUsage = null), bubble), model))
+        assertNull(actualContextTokens(split + UIMessage.user("summary").copy(isContextCheckpoint = true) + bubble, model))
         assertNull(actualContextTokens(history + UIMessage.assistant("unknown").copy(modelId = model.id), model))
     }
 

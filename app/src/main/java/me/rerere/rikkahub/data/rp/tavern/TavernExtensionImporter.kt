@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.rp.tavern
 
+import me.rerere.rikkahub.data.rp.TavernSchemaSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -170,7 +171,8 @@ object TavernExtensionImporter {
         if (original != null && source == null) reasons += "JS 入口为空"
         if (source != null) {
             val scanned = withoutComments(source)
-            unsupported.forEach { (pattern, label) -> if (pattern.containsMatchIn(scanned)) reasons += label }
+            reasons += incompatibilities(scanned)
+            notices += capabilities(scanned)
             if (Regex("""\b(?:SillyTavern|TavernHelper|getVariables|eventOn|eventOnce)\b""").containsMatchIn(scanned)) {
                 notices += "脚本使用本地兼容 API；仅续演提供的变量、消息、按钮、事件和只读上下文子集可用。"
             }
@@ -282,12 +284,45 @@ object TavernExtensionImporter {
         return out.toString()
     }
 
+    internal fun reviewHelper(source: String): List<String> {
+        val scanned = withoutComments(TavernSchemaSource.localize(source))
+        // Approved local Helper now supports async callbacks and actual Zod registration.
+        val remaining = scanned.replace(Regex("""\b(?:async|await|Promise|registerVariableSchema|registerMvuSchema)\b"""), " ")
+        return incompatibilities(remaining).map { "可能不兼容：$it" } + capabilities(scanned)
+    }
+
+    private fun capabilities(code: String) = buildList {
+        if ("triggerSlash" in code) add("仅同步支持单条本地变量命令及按钮 /qr 草稿，不发送消息。")
+        if ("_RENDERED" in code || "_rendered" in code) add("渲染事件仅限聊天列表实际显示的新末条消息，不提供 DOM。")
+        if ("getAllVariables" in code || "getChatMessages" in code) add("仅读取当前分支选中版本，历史受 128 条和 128 KiB 限制。")
+    }
+
+    private fun incompatibilities(code: String) = buildList {
+        unsupported.forEach { (pattern, label) -> if (pattern.containsMatchIn(code)) add(label) }
+        val calls = Regex("""\btriggerSlash\s*\(\s*['"\x60]\s*/([\w-]+)""")
+        for (match in calls.findAll(code)) {
+            if (!localCommand.matches(match.groupValues[1])) {
+                add("未授权的 Slash 命令")
+                break
+            }
+        }
+        if (Regex("""\b(?:tavern_events|eventTypes|event_types)\s*\.\s*([A-Z_]+)\b""")
+                .findAll(code).any { it.groupValues[1] !in supportedEvents }) add("依赖未接入的宿主事件")
+    }
+
+    private val localCommand = Regex("""qr|(?:get|set|inc|dec|flush)(?:global)?var""", RegexOption.IGNORE_CASE)
+    private val supportedEvents = setOf(
+        "APP_READY", "MESSAGE_RECEIVED", "MESSAGE_SENT", "MESSAGE_EDITED", "MESSAGE_UPDATED",
+        "MESSAGE_SWIPED", "MESSAGE_DELETED", "CHAT_CHANGED", "USER_MESSAGE_RENDERED", "CHARACTER_MESSAGE_RENDERED",
+    )
+
     // Conservative feature screening (not a JavaScript parser). The runtime has no browser,
     // network, native/Node/module loader or arbitrary filesystem bridges regardless of this scan.
     private val unsupported = listOf(
         Regex("""\bimport\b\s*(?:\(|\.|['"{*]|[A-Za-z_$])|\bexport\b\s*(?:default|const|let|var|function|class|\{|\*)""") to "ES module 静态/动态导入导出；请提供独立脚本",
         Regex("""\brequire\s*\(|\bmodule\s*\.\s*exports\b|\bexports\s*\.|\b(?:process|Buffer|__dirname|__filename)\b""") to "Node.js／CommonJS 依赖",
-        Regex("""\b(?:document|navigator|location|history|localStorage|sessionStorage|indexedDB|HTMLElement|MutationObserver|ResizeObserver|DOMParser|addEventListener|removeEventListener|jQuery)\b|\$\s*\(|\bwindow\b(?!\s*\.\s*(?:SillyTavern|TavernHelper)\b)""") to "浏览器 DOM、存储或 jQuery API",
+        Regex("""\b(?:document|navigator|location|history|localStorage|sessionStorage|indexedDB|HTMLElement|MutationObserver|ResizeObserver|DOMParser|addEventListener|removeEventListener)\b|(?:\bjQuery|\$)\s*\((?!\s*(?:function\b|\(\s*\)\s*=>|[a-zA-Z_]\w*\s*\)))|\bwindow\b(?!\s*\.\s*(?:SillyTavern|TavernHelper)\b)""") to "浏览器 DOM、存储或 jQuery API",
+        Regex("""\b(?:setChatMessages|createChatMessages|deleteChatMessages|eventEmit|eventEmitAndWait|registerVariableSchema|replaceScriptInfo)\s*\(|\binclude_swipes\s*:\s*true""") to "改写消息、未选版本或未实现的宿主接口",
         Regex("""\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker|ServiceWorker|importScripts|sendBeacon)\b""") to "网络、远程资源或浏览器 Worker",
         Regex("""\b(?:setTimeout|setInterval|requestAnimationFrame|clearTimeout|clearInterval|cancelAnimationFrame|async|await|Promise)\b""") to "异步回调、定时器或 Promise",
         Regex("""\beval\s*\(|\b(?:new\s+Function|WebAssembly)\b""") to "动态代码生成或 WebAssembly",

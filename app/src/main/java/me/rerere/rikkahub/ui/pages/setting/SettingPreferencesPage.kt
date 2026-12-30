@@ -17,9 +17,7 @@ import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Internet
 import me.rerere.hugeicons.stroke.Notification01
-import me.rerere.hugeicons.stroke.PaintBoard
 import me.rerere.hugeicons.stroke.Settings03
-import me.rerere.hugeicons.stroke.Sun01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.ui.components.nav.BackButton
@@ -60,12 +58,6 @@ fun SettingPreferencesPage() {
                 val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 CardGroup {
                     item(
-                        onClick = { navController.navigate(Screen.SettingPreferencesTheme) },
-                        leadingContent = { CardGroupIcon(HugeIcons.Sun01, containerColor = containerColor, contentColor = contentColor) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_preferences_theme)) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_preferences_theme_desc)) },
-                    )
-                    item(
                         onClick = { navController.navigate(Screen.SettingPreferencesNotification) },
                         leadingContent = { CardGroupIcon(HugeIcons.Notification01, containerColor = containerColor, contentColor = contentColor) },
                         headlineContent = { Text(stringResource(R.string.setting_page_preferences_notification)) },
@@ -75,13 +67,7 @@ fun SettingPreferencesPage() {
                         onClick = { navController.navigate(Screen.SettingPreferencesGeneral) },
                         leadingContent = { CardGroupIcon(HugeIcons.Settings03, containerColor = containerColor, contentColor = contentColor) },
                         headlineContent = { Text(stringResource(R.string.setting_page_preferences_general)) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_preferences_general_desc)) },
-                    )
-                    item(
-                        onClick = { navController.navigate(Screen.SettingPreferencesUI) },
-                        leadingContent = { CardGroupIcon(HugeIcons.PaintBoard, containerColor = containerColor, contentColor = contentColor) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_preferences_ui)) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_preferences_ui_desc)) },
+                        supportingContent = { Text(stringResource(R.string.setting_page_preferences_general_desc) + " · " + stringResource(R.string.request_budget_title)) },
                     )
                     item(
                         onClick = { navController.navigate(Screen.SettingPreferencesNetwork) },

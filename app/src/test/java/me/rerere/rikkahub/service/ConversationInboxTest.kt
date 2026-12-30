@@ -17,6 +17,180 @@ internal fun ConversationInbox.removeMessage(id: Uuid): QueuedMessage? = remove(
 
 class ConversationInboxTest {
     @Test
+    fun repeatedComposerIdsKeepTheirFirstPayloadAndFifoPosition() {
+        val seed = 207
+        val random = kotlin.random.Random(seed)
+        val queue = ConversationInbox()
+        val ids = List(6) { Uuid.parse("00000000-0000-0000-0000-00000000000$it") }
+        val expected = linkedMapOf<Uuid, String>()
+        repeat(80) { step ->
+            val id = ids[random.nextInt(ids.size)]
+            val trace = "seed=$seed step=$step id=$id"
+            when (random.nextInt(5)) {
+                0 -> assertEquals(trace, expected.remove(id)?.let(::text), queue.removeMessage(id)?.parts)
+                1 -> {
+                    val head = expected.keys.firstOrNull()
+                    assertEquals(trace, head, queue.nextMessage()?.id)
+                    if (head != null) expected.remove(head)
+                }
+                else -> {
+                    expected.getOrPut(id) { trace }
+                    queue.enqueue(text(trace), messageId = id)
+                }
+            }
+            assertEquals(trace, expected.keys.toList(), queue.state.value.messages.map { it.id })
+            assertEquals(trace, expected.values.map(::text), queue.state.value.messages.map { it.parts })
+        }
+    }
+
+    @Test
+    fun reopenedEditRejectsOldDialogAndSendsOnlyCurrentDraft() {
+        for (saveFirst in listOf(false, true)) {
+            val queue = ConversationInbox()
+            val conversationId = Uuid.random()
+            val id = Uuid.random()
+            val image = UIMessagePart.Image("file:///synthetic.png")
+            val original = text("original") + image
+            queue.enqueue(original, answer = false, messageId = id)
+            queue.enqueue(text("next"))
+            val writes = mutableListOf<List<UIMessagePart>>()
+            fun finish(dialog: QueuedMessageEdit, parts: List<UIMessagePart>?) =
+                queue.finishEdit(dialog, parts) { writes += it; true }
+
+            val old = queue.beginEditLease(conversationId, id)!!
+            val previousSaved = (text("first save") + image).takeIf { saveFirst }
+            assertEquals(original, finish(old, previousSaved)!!.parts)
+            val current = queue.beginEditLease(conversationId, id)!!
+            assertTrue(old.token != current.token)
+            assertEquals(conversationId, current.conversationId)
+            val expected = previousSaved ?: original
+            val draft = text("current") + image
+            assertNull(finish(old, text("stale")))
+            assertNull(finish(old, null))
+            assertEquals(expected, queue.state.value.messages.first().parts)
+            assertNull(queue.takeNext())
+            assertNull(finish(current, text(" ")))
+            assertNull(queue.takeNext())
+            assertEquals(expected, finish(current, draft)!!.parts)
+            assertNull(finish(current, text("duplicate")))
+            assertNull(finish(current, null))
+            assertEquals(listOfNotNull(previousSaved, draft), writes)
+            val sent = queue.nextMessage()!!
+            assertEquals(id, sent.id)
+            assertFalse(sent.answer)
+            assertEquals(draft, sent.parts)
+            assertEquals(text("next"), queue.nextMessage()!!.parts)
+            assertNull(queue.takeNext())
+        }
+    }
+
+    @Test
+    fun oldEditDisposalAndConfirmationStayBoundToTheirOriginalConversation() {
+        val firstId = Uuid.random()
+        val secondId = Uuid.random()
+        val messageId = Uuid.random() // Deliberately duplicate the ID across two independent chats.
+        val first = ConversationInbox()
+        val second = ConversationInbox()
+        val queues = mapOf(firstId to first, secondId to second)
+        first.enqueue(text("first"), messageId = messageId)
+        second.enqueue(text("second"), messageId = messageId)
+        val writes = mutableListOf<Pair<Uuid, List<UIMessagePart>>>()
+        fun finish(edit: QueuedMessageEdit, parts: List<UIMessagePart>?) =
+            queues[edit.conversationId]?.finishEdit(edit, parts) { writes += edit.conversationId to it; true }
+        val oldFirst = first.beginEditLease(firstId, messageId)!!
+        val secondLease = second.beginEditLease(secondId, messageId)!!
+        // Switch chats; a callback retaining oldFirst may only close its own first lease.
+        assertNull(second.finishEdit(oldFirst, text("wrong chat")))
+        assertEquals(text("first"), finish(oldFirst, null)!!.parts)
+        val reopenedFirst = first.beginEditLease(firstId, messageId)!!
+        assertNull(finish(oldFirst, text("old confirmation")))
+        assertNull(finish(oldFirst, null))
+        assertNull(first.takeNext())
+        assertNull(second.takeNext())
+        finish(secondLease, text("second saved"))
+        finish(reopenedFirst, text("first saved"))
+        assertEquals(listOf(secondId to text("second saved"), firstId to text("first saved")), writes)
+        assertEquals(text("first saved"), first.nextMessage()!!.parts)
+        assertEquals(text("second saved"), second.nextMessage()!!.parts)
+    }
+
+    @Test
+    fun legacyCompletionNeverGuessesReopenedOrReusedMessageIdentity() {
+        val queue = ConversationInbox()
+        val id = Uuid.random()
+        val conversation = Uuid.random()
+        queue.enqueue(text("initial"), messageId = id)
+        val old = queue.beginEdit(id)!!
+        assertEquals(text("initial"), queue.finishEdit(id, text("accepted first"))!!.parts)
+        val current = queue.beginEditLease(conversation, id)!!
+        assertNull(queue.finishEdit(id, text("unbound stale")))
+        assertNull(queue.finishEdit(id))
+        assertNull(queue.finishEdit(id, old.editToken!!, text("bound stale")))
+        assertEquals(text("accepted first"), queue.state.value.messages.single().parts)
+        assertEquals(text("accepted first"), queue.finishEdit(current, text("correct"))!!.parts)
+        queue.remove(id)
+        queue.enqueue(text("reused ID"), messageId = id)
+        val reused = queue.beginEdit(id)!!
+        assertNull(queue.finishEdit(id, text("late legacy")))
+        assertNull(queue.takeNext())
+        assertEquals(text("reused ID"), queue.finishEdit(id, reused.editToken!!, text("safe explicit"))!!.parts)
+        assertEquals(text("safe explicit"), queue.nextMessage()!!.parts)
+    }
+
+    @Test
+    fun stopWhileInterruptionWaitsForCancellationRequiresExplicitResume() {
+        val queue = ConversationInbox()
+        queue.enqueue(text("older"), answer = false)
+        val id = queue.insertInterruption(text("interrupt"))
+        queue.pause()
+        queue.pause()
+        assertNull(queue.takeInterruption(id))
+        assertNull(queue.takeNext())
+        queue.resume()
+        assertEquals(id, queue.nextMessage()!!.id)
+        val older = queue.nextMessage()!!
+        assertEquals(text("older"), older.parts)
+        assertFalse(older.answer)
+        assertNull(queue.takeNext())
+    }
+
+    @Test
+    fun interruptionBypassesOnlyItsOwnPauseOnce() {
+        val queue = ConversationInbox()
+        queue.enqueue(text("older"))
+        val id = queue.insertInterruption(text("interrupt"))
+        assertEquals(id, queue.takeInterruption(id)!!.id)
+        assertNull(queue.takeInterruption(id))
+        assertNull(queue.takeNext())
+        queue.resume()
+        assertEquals(text("older"), queue.nextMessage()!!.parts)
+    }
+
+    @Test
+    fun lateConfirmationCannotReplaceSavedOrCancelledQueuedEdit() {
+        val random = kotlin.random.Random(206)
+        val queues = List(2) { ConversationInbox() }
+        val expected = List(2) { mutableListOf<List<UIMessagePart>>() }
+        repeat(32) { step ->
+            val index = random.nextInt(2)
+            val queue = queues[index]
+            val original = text("original-$step")
+            val edited = listOf(UIMessagePart.Image("file:///synthetic-$step.png"))
+            val save = random.nextBoolean()
+            expected[index].add(if (save) edited else original)
+            queue.enqueue(original)
+            val id = queue.state.value.messages.last().id
+            queue.beginEdit(id)
+            queue.finishEdit(id, edited.takeIf { save })
+            assertNull(queue.finishEdit(id, text("stale")))
+        }
+        queues.forEachIndexed { index, queue ->
+            assertEquals(expected[index], List(expected[index].size) { queue.nextMessage()!!.parts })
+            assertNull(queue.takeNext())
+        }
+    }
+
+    @Test
     fun storySourceAndRoleApplyToOneTurnOnly() {
         val queue = ConversationInbox()
         val source = Uuid.random()

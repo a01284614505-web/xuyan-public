@@ -37,6 +37,28 @@ class UsageRecorderTest {
     private fun TestScope.recorder() = UsageRecorder(dao, this)
 
     @Test
+    fun imageRequestRecordsOneAttemptWithoutEstimatingTokens() = runTest {
+        val image = me.rerere.ai.ui.ImageGenerationItem("AQID", "image/png")
+        val provider = object : Provider<ProviderSetting.OpenAI> by FakeProvider() {
+            override suspend fun generateImage(
+                providerSetting: ProviderSetting,
+                params: me.rerere.ai.provider.ImageGenerationParams,
+            ) = flow {
+                assertEquals(setting, providerSetting)
+                assertEquals("preview", params.prompt)
+                emit(image)
+            }
+        }
+        val request = me.rerere.ai.provider.ImageGenerationParams(model = model, prompt = "preview")
+        assertEquals(listOf(image), recorder().wrap(provider, tag).generateImage(setting, request).toList())
+        testScheduler.advanceUntilIdle()
+        val record = dao.records.single()
+        assertEquals(UsageSource.IMAGE_GENERATION.name, record.source)
+        assertEquals(tag.conversationId.toString(), record.conversationId)
+        assertEquals(0, record.promptTokens + record.completionTokens)
+    }
+
+    @Test
     fun `generateText records the usage with its tag`() = runTest {
         val provider = FakeProvider(result = TokenUsage(promptTokens = 10, completionTokens = 2, cachedTokens = 4))
 
@@ -105,6 +127,8 @@ private class FakeUsageRecordDAO : UsageRecordDAO {
     override suspend fun insert(record: UsageRecordEntity) {
         records += record
     }
+
+    override suspend fun getUsedProviderIds(): List<String?> = records.map { it.providerId }.distinct()
 
     override suspend fun getTotals(since: Long) = UsageTotals()
 

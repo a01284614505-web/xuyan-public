@@ -146,15 +146,25 @@ class ComposerDraftStore internal constructor(
         }
     }
 
-    fun updatePending(conversationId: Uuid, messageId: Uuid, parts: List<UIMessagePart>): Unit =
+    fun updatePending(conversationId: Uuid, messageId: Uuid, parts: List<UIMessagePart>) {
+        commitPendingEdit(conversationId, messageId, parts)
+    }
+
+    /** Update only the exact pending recovery copy. No recovery record means in-memory-only input (e.g. voice).
+     * On durable failure keep the old pending and active drafts; the inbox must not release the edit lease. */
+    fun commitPendingEdit(conversationId: Uuid, messageId: Uuid, parts: List<UIMessagePart>): Boolean =
         synchronized(runtime.lock) {
             val key = conversationId.toString()
             val old = read(key)
-            if (old.pending.any { it.messageId == messageId.toString() }) {
-                write(key, old.copy(pending = old.pending.map {
-                    if (it.messageId == messageId.toString()) it.copy(content = ComposerDraft.fromParts(parts))
-                    else it
-                }), true)
+            if (old.pending.none { it.messageId == messageId.toString() }) return@synchronized true
+            val next = old.copy(pending = old.pending.map {
+                if (it.messageId == messageId.toString()) it.copy(content = ComposerDraft.fromParts(parts)) else it
+            })
+            val committed = try { write(key, next, durable = true) } catch (_: Exception) { false }
+            if (committed) true else {
+                // SharedPreferences.commit may fail after its in-memory map changed; restore the original snapshot.
+                try { write(key, old, durable = false) } catch (_: Exception) { /* keep queue edit active */ }
+                false
             }
         }
 

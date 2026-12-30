@@ -11,16 +11,20 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.common.http.jsonObjectOrNull
+import me.rerere.rikkahub.data.sync.MAX_SETTINGS_BYTES
+import me.rerere.rikkahub.data.sync.readBackupEntry
+import me.rerere.rikkahub.data.sync.validateBackupEntries
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
 import java.util.zip.ZipFile
 
 object CherryStudioProviderImporter {
-    fun importProviders(file: File): List<ProviderSetting> {
+    suspend fun importProviders(file: File): List<ProviderSetting> {
         val dataJson = ZipFile(file).use { zip ->
+            zip.validateBackupEntries()
             val entry = zip.getEntry("data.json")
                 ?: throw IllegalArgumentException("Invalid Cherry Studio backup: data.json not found")
-            zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            zip.readBackupEntry(entry, MAX_SETTINGS_BYTES).decodeToString(throwOnInvalidSequence = true)
         }
 
         val root = JsonInstant.parseToJsonElement(dataJson).jsonObject
@@ -38,7 +42,7 @@ object CherryStudioProviderImporter {
 
         return llm["providers"]?.jsonArray
             ?.mapNotNull { it.jsonObjectOrNull?.let(::parseProvider) }
-            ?.distinctBy { importedProviderKey(it) }
+            ?.distinctBy { it.importIdentity() }
             .orEmpty()
     }
 
@@ -119,15 +123,5 @@ object CherryStudioProviderImporter {
         val normalizedHost = apiHost.trim().trimEnd('/')
         if (normalizedHost.isBlank()) return fallback
         return if (normalizedHost.endsWith(suffix)) normalizedHost else "$normalizedHost$suffix"
-    }
-
-    private fun importedProviderKey(provider: ProviderSetting): String {
-        return when (provider) {
-            is ProviderSetting.OpenAI -> "openai|${provider.baseUrl}|${provider.apiKey}"
-            is ProviderSetting.Google -> "google|${provider.baseUrl}|${provider.apiKey}"
-            is ProviderSetting.Claude -> "claude|${provider.baseUrl}|${provider.apiKey}"
-            // 账号型提供商不会从外部导入，只按 id 区分
-            is ProviderSetting.Account -> "account|${provider.id}"
-        }
     }
 }

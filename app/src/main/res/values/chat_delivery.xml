@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_delivery_queue">Queue messages</string>
+    <string name="chat_delivery_realtime">Realtime interjection</string>
+    <string name="chat_delivery_stop">Stop</string>
+    <string name="chat_delivery_persistent_queue">This model supports queued messages only.</string>
+    <string name="chat_delivery_rp_queue">RP uses queued messages until explicitly enabled in assistant settings.</string>
+</resources>

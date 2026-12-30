@@ -1,0 +1,35 @@
+<resources>
+    <string name="doc_title">本機文件轉換 · v1</string>
+    <string name="doc_info">選取本機 PDF、DOCX、MD 或 TXT（最多 2 MiB）。預設在本機擷取。選用 PDF OCR 須另行確認才會傳送頁面影像。</string>
+    <string name="doc_install">安裝並啟用</string>
+    <string name="doc_enable">啟用</string>
+    <string name="doc_disable">停用</string>
+    <string name="doc_remove">解除安裝</string>
+    <string name="doc_package">從檔案安裝</string>
+    <string name="doc_bad_package">請選取原版 v1 .xuyan-plugin.json 檔案。</string>
+    <string name="doc_reading">正在讀取文件…</string>
+    <string name="doc_role">從文件匯入角色描述</string>
+    <string name="doc_prompt">從文件匯入提示詞</string>
+    <string name="doc_scan">PDF 無可擷取文字。掃描檔可在下方選擇 OCR（如可用）。</string>
+    <string name="doc_invalid">無法讀取。請檢查格式、UTF-8 編碼和上限（2 MiB，131072 字元）。不支援空白、損毀或加密檔案。</string>
+    <string name="doc_preview">編輯擷取結果</string>
+    <string name="doc_review">儲存前請核對錯漏，刪除不需要的指令。僅匯出文字，不保留圖片和原排版。</string>
+    <string name="doc_limit">請輸入有效文字，最多 131072 字元。</string>
+    <string name="doc_export">匯出副本</string>
+    <string name="doc_done">副本已儲存</string>
+    <string name="doc_failed">匯出失敗，請選取新檔。</string>
+    <string name="doc_add_role">附加至角色描述</string>
+    <string name="doc_add_prompt">附加至提示詞</string>
+    <string name="doc_replace">取代草稿</string>
+    <string name="doc_confirm_role">確定取代草稿中的整段角色描述？其他欄位維持不變。</string>
+    <string name="doc_confirm_prompt">確定取代草稿中的整段提示詞？</string>
+    <string name="doc_draft">提示詞草稿（未儲存）</string>
+    <string name="doc_local">本機擷取會略過掃描內容。如需辨識全部頁面，請勾選 OCR。</string>
+    <string name="doc_ocr">OCR 辨識全部頁面</string>
+    <string name="doc_pages">此 PDF 共 %1$d 頁。OCR 僅支援 1–5 頁，請先分割檔案。</string>
+    <string name="doc_no_model">沒有可用的 OCR 視覺模型。請在設定中啟用服務商，並將支援圖片輸入和文字輸出的對話模型設為 OCR 模型。</string>
+    <string name="doc_risk">將逐頁傳送全部 %1$d 頁影像至服務商 %2$s（模型 %3$s），可能扣費或消耗額度。服務商可能處理、留存或揭露資料，存在外洩風險。應用程式開發者無法控制第三方服務的資料處理，也不對該處理負責。如有疑慮，請勿上傳敏感文件。取消無法撤回已傳送的頁面。</string>
+    <string name="doc_ack">我已知悉風險，同意本次傳送頁面影像進行 OCR 轉換。</string>
+    <string name="doc_send">確認傳送並轉換</string>
+    <string name="doc_ocr_failed">OCR 已停止。請檢查 PDF、模型和服務商。每頁須能轉為不超過 2 MiB 的 JPEG 並傳回有效文字，合計最多 131072 字元。已傳送的頁面可能計費。</string>
+</resources>

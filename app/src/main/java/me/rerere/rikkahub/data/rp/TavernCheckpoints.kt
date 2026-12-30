@@ -18,6 +18,9 @@ data class TavernCheckpoint(
     val length: Int,
     val state: TavernRuntimeState,
     val events: Set<String> = emptySet(),
+    // Allows a continuing selected reply (same ID, changed text) to retain its own state only
+    // if the prefix before it is identical. Older checkpoints safely use ordinary replay.
+    val parentLineage: String? = null,
 )
 
 internal data class TavernHistory(
@@ -66,7 +69,7 @@ internal fun RpConfig.tavernScriptKey(): String = digest(
  * from a different selected branch is copied; no checkpoint is created for a streamed reply.
  */
 internal fun RpConfig.tavernMigrate(previous: RpConfig?, history: List<UIMessage>): RpConfig {
-    if (previous == null || previous.tavernRoleKey() != tavernRoleKey()) return resetTavernState()
+    if (previous == null || previous.tavernRoleKey() != tavernRoleKey()) return resetTavernState().migratePresetMacroState(previous)
     val oldKey = previous.tavernScriptKey()
     val newKey = tavernScriptKey()
     val oldScripts = previous.enabledTavernScripts().associateBy { it.id }
@@ -80,7 +83,7 @@ internal fun RpConfig.tavernMigrate(previous: RpConfig?, history: List<UIMessage
     // Resolve even when all scripts are disabled; retain local variables for a later re-enable.
     // Disabled scripts are still excluded from prompt bindings, execution and UI buttons.
     val state = migrated.tavernCheckpoint(migrated.tavernHistory(history))?.state ?: TavernRuntimeState()
-    return migrated.copy(extensions = migrated.extensions.copy(tavernRuntimeState = state))
+    return migrated.copy(extensions = migrated.extensions.copy(tavernRuntimeState = state)).migratePresetMacroState(previous)
 }
 
 internal fun RpConfig.tavernCheckpoint(history: TavernHistory, length: Int = history.messages.size): TavernCheckpoint? {
@@ -92,11 +95,11 @@ internal fun RpConfig.tavernCheckpoint(history: TavernHistory, length: Int = his
 }
 
 internal fun RpConfig.tavernState(history: List<UIMessage>): TavernRuntimeState =
-    if (enabledTavernScripts().isEmpty()) TavernRuntimeState()
-    else tavernCheckpoint(tavernHistory(history))?.state ?: TavernRuntimeState()
+    if (enabledTavernScripts().isEmpty() && !extensions.interactiveHtml) TavernRuntimeState() else tavernCheckpoint(tavernHistory(history))?.state ?: TavernRuntimeState()
 
-internal fun RpConfig.tavernForPrompt(history: List<UIMessage>): RpConfig {
-    if (enabledTavernScripts().isEmpty()) return this
+internal fun RpConfig.tavernForPrompt(history: List<UIMessage>, pluginEnabled: Boolean = true): RpConfig {
+    // A global pause never rewrites this conversation's bindings, checkpoint key or persisted script state.
+    if (!pluginEnabled || enabledTavernScripts().isEmpty() && !extensions.interactiveHtml) return this
     val state = tavernState(history)
     return copy(extensions = extensions.copy(
         tavernRuntimeState = state,
@@ -105,15 +108,22 @@ internal fun RpConfig.tavernForPrompt(history: List<UIMessage>): RpConfig {
     ))
 }
 
+/** Model-only revision: same-ID continuation may append hidden MVU blocks without changing visible prose. */
+internal fun UIMessage.tavernMvuRevision(): String? = rpMvuUpdates.takeIf { it.isNotEmpty() }?.let { updates ->
+    digest(updates.joinToString("\u0000") { digest(it) }).take(24)
+}
+
 internal fun RpConfig.withTavernCheckpoint(
     history: TavernHistory, length: Int, next: TavernRuntimeState, eventKey: String? = null,
+    eventRevision: String? = null, clearEvent: String? = null,
 ): RpConfig {
     val key = tavernScriptKey()
     val lineage = history.lineages[length]
     val previous = extensions.tavernCheckpoints.lastOrNull { it.scriptKey == key && it.lineage == lineage }
     val checkpoint = TavernCheckpoint(
         key, lineage, length, next,
-        (previous?.events.orEmpty() + listOfNotNull(eventKey)).toList().takeLast(8).toSet(),
+        (previous?.events.orEmpty() - setOfNotNull(clearEvent) + listOfNotNull(eventKey, eventRevision)).toList().takeLast(8).toSet(),
+        history.lineages.getOrNull(length - 1),
     )
     // Bound both count and serialized checkpoint bytes to keep conversation backups usable.
     val retained = mutableListOf<TavernCheckpoint>()
@@ -128,7 +138,7 @@ internal fun RpConfig.withTavernCheckpoint(
 }
 
 internal fun RpConfig.resetTavernState(): RpConfig = copy(extensions = extensions.copy(
-    tavernRuntimeState = TavernRuntimeState(), tavernCheckpoints = emptyList(),
+    tavernRuntimeState = TavernRuntimeState(), tavernCheckpoints = emptyList(), presetMacroCheckpoints = emptyList(),
 ))
 
 internal fun RpConfig.tavernFork(history: List<UIMessage>): RpConfig {
@@ -138,14 +148,15 @@ internal fun RpConfig.tavernFork(history: List<UIMessage>): RpConfig {
         it.scriptKey == key && it.length in selected.lineages.indices && selected.lineages[it.length] == it.lineage
     }
     return copy(extensions = extensions.copy(
-        tavernRuntimeState = if (enabledTavernScripts().isEmpty()) TavernRuntimeState() else tavernCheckpoint(selected)?.state ?: TavernRuntimeState(),
+        tavernRuntimeState = tavernCheckpoint(selected)?.state ?: TavernRuntimeState(),
         tavernCheckpoints = checkpoints,
-    ))
+    )).forkPresetMacroState(history)
 }
 
 internal data class TavernVisibleButton(val scriptId: String, val scriptName: String, val label: String)
 
-internal fun RpConfig.tavernButtons(history: List<UIMessage>): List<TavernVisibleButton> {
+internal fun RpConfig.tavernButtons(history: List<UIMessage>, pluginEnabled: Boolean = true): List<TavernVisibleButton> {
+    if (!pluginEnabled) return emptyList()
     val state = tavernState(history)
     return enabledTavernScripts().filter { it.buttonsEnabled }.flatMap { script ->
         (state.buttonDefinitions[script.id]?.filter { it.visible }?.map { it.name }

@@ -1,0 +1,72 @@
+[
+  {
+    "package": "jquery",
+    "version": "3.7.1",
+    "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+    "license": "MIT",
+    "file": "jquery-3.7.1.min.js",
+    "sha256": "fc9a93dd241f6b045cbff0481cf4e1901becd0e12fb45166a8f17f95823f0b1a",
+    "bytes": 87533,
+    "path": "app/src/main/assets/tavern-browser/jquery-3.7.1.min.js"
+  },
+  {
+    "package": "jquery",
+    "version": "3.7.1",
+    "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+    "license": "MIT",
+    "file": "jquery-3.7.1.LICENSE.txt",
+    "sha256": "d4db9ebe6f29f5168eac45ad713f055623ac5d0dcd5ba92da23d650ae012020d",
+    "bytes": 1097,
+    "path": "app/src/main/assets/tavern-browser/jquery-3.7.1.LICENSE.txt"
+  },
+  {
+    "package": "vue",
+    "version": "3.5.13",
+    "url": "https://registry.npmjs.org/vue/-/vue-3.5.13.tgz",
+    "license": "MIT",
+    "file": "vue-3.5.13.global.prod.js",
+    "sha256": "c459ba7cc8db65c982589fa5d64c7ff478877e8e5b0fd75683207cec6a4e89e8",
+    "bytes": 157924,
+    "path": "app/src/main/assets/tavern-browser/vue-3.5.13.global.prod.js"
+  },
+  {
+    "package": "vue",
+    "version": "3.5.13",
+    "url": "https://registry.npmjs.org/vue/-/vue-3.5.13.tgz",
+    "license": "MIT",
+    "file": "vue-3.5.13.esm-browser.prod.js",
+    "sha256": "e28585ba6e1f47ab53e4784ccef9d7522437f58391b3dce7ddddce2532d6955e",
+    "bytes": 162653,
+    "path": "app/src/main/assets/tavern-browser/vue-3.5.13.esm-browser.prod.js"
+  },
+  {
+    "package": "vue",
+    "version": "3.5.13",
+    "url": "https://registry.npmjs.org/vue/-/vue-3.5.13.tgz",
+    "license": "MIT",
+    "file": "vue-3.5.13.LICENSE.txt",
+    "sha256": "1bb85cc9b13b81ef41c81c51866172fc345e0503c86726a6755b796590b70175",
+    "bytes": 1091,
+    "path": "app/src/main/assets/tavern-browser/vue-3.5.13.LICENSE.txt"
+  },
+  {
+    "package": "lodash",
+    "version": "4.17.21",
+    "url": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",
+    "license": "MIT",
+    "file": "lodash-4.17.21.min.js",
+    "sha256": "a9705dfc47c0763380d851ab1801be6f76019f6b67e40e9b873f8b4a0603f7a9",
+    "bytes": 73015,
+    "path": "app/src/main/resources/tavern/lodash-4.17.21.min.js"
+  },
+  {
+    "package": "lodash",
+    "version": "4.17.21",
+    "url": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",
+    "license": "MIT",
+    "file": "lodash-4.17.21.LICENSE.txt",
+    "sha256": "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc",
+    "bytes": 1952,
+    "path": "app/src/main/resources/tavern/lodash-4.17.21.LICENSE.txt"
+  }
+]

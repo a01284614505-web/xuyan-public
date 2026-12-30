@@ -35,6 +35,29 @@ class ConversationMessagesTest {
     }
 
     @Test
+    fun `deleting another alternative preserves selected message identity`() {
+        val messages = List(4) { UIMessage.assistant("option $it") }
+        for (selected in messages.indices) for (removed in messages.indices.filter { it != selected }) {
+            val conversation = conversationOf(MessageNode(messages = messages, selectIndex = selected))
+            val updated = conversation.deleteMessage(messages[removed].id)!!
+            assertEquals(messages[selected].id, updated.currentMessages.single().id)
+            assertEquals(messages.filterIndexed { index, _ -> index != removed }, updated.messageNodes.single().messages)
+        }
+    }
+
+    @Test
+    fun `late swipe cannot select a shifted alternative after deletion`() {
+        val variants = List(4) { UIMessage.assistant("option $it") }
+        val node = MessageNode(messages = variants, selectIndex = 0)
+        val original = conversationOf(node)
+        val changed = original.deleteMessage(variants[1].id)!!
+        // The UI generated index 2 for variant 2 before removal. That index now points to 3.
+        assertEquals(changed, changed.selectBranch(node.id, 2, variants[2].id))
+        assertEquals(variants[0].id, changed.currentMessages.single().id)
+        assertEquals(variants[2].id, changed.selectBranch(node.id, 1, variants[2].id).currentMessages.single().id)
+    }
+
+    @Test
     fun `deleting a missing message returns null`() {
         assertNull(conversationOf(UIMessage.user("hi").toMessageNode()).deleteMessage(Uuid.random()))
     }
@@ -109,6 +132,24 @@ class ConversationMessagesTest {
         )
 
         assertNull(conversation.withToolApproval(toolCallId, ToolApprovalState.Approved))
+    }
+
+    @Test
+    fun reusedCallIdOnlyChangesTheDisplayedPendingBranch() {
+        val reply = toolReply(ToolApprovalState.Pending)
+        val id = reply.getTools().single().toolCallId
+        val other = reply.copy(id = Uuid.random())
+        val previous = reply.copy(id = Uuid.random(), parts = listOf(
+            reply.getTools().single().copy(output = listOf(UIMessagePart.Text("done")))
+        ))
+        val node = MessageNode(messages = listOf(other, reply), selectIndex = 1)
+        val source = conversationOf(previous.toMessageNode(), node)
+        val updated = source.withToolApproval(id, ToolApprovalState.Approved)!!
+        assertEquals(previous, updated.currentMessages.first())
+        assertEquals(other, updated.messageNodes.last().messages.first())
+        assertNull(updated.withToolApproval(id, ToolApprovalState.Approved))
+        assertTrue(source.pendingCall(id) != source.copy(messageNodes = listOf(node.copy(selectIndex = 0))).pendingCall(id))
+        assertNull(conversationOf(other.toMessageNode(), reply.toMessageNode()).withToolApproval(id, ToolApprovalState.Approved))
     }
 
     @Test

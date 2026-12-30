@@ -106,6 +106,8 @@ sealed class ProviderSetting {
         // Explicit opt-in for model IDs on a particular Responses URL, never inferred from vendor names.
         val responsesEmptyInstructionsFallbackModels: String = "",
         val responsesEmptyInstructionsFallbackEndpoint: String = "",
+        val imageGenerationsPath: String = "/images/generations",
+        val imageEditsPath: String = "/images/edits",
     ) : ApiKey() {
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 

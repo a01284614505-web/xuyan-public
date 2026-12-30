@@ -3,6 +3,15 @@ package me.rerere.rikkahub.data.rp
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.runBlocking
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.ui.pages.chat.renderStory
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
+import me.rerere.rikkahub.data.model.withRpDraft
+import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.bettertext.markdown.parseMarkdown
+import me.rerere.bettertext.markdown.MarkdownBlock
+import kotlin.uuid.Uuid
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -26,6 +35,142 @@ class RpStaticBeautyTest {
 
     private fun cards(text: String) = Regex("~~~rp-static-html\\n([A-Za-z0-9+/=]+)\\n~~~")
         .findAll(text).map { RpStaticBeauty.decode(it.groupValues[1]) }.toList()
+
+    private fun embedded(): RpPreset {
+        val scripts = buildJsonArray {
+            add(rule("/<note>([\\s\\S]*?)<\\/note>/s",
+                "<style>.demo{color:#112233}</style><details class=\"demo\"><summary>More</summary><p>$1</p></details>"))
+            add(rule("/<status>(.*?)\\|(.*?)\\|(.*?)\\|(.*?)\\|(.*?)\\|(.*?)\\|(.*?)\\|([\\s\\S]*?)<\\/status>/",
+                "<div style=\"text-align:right\"><span>$1 $2 $3 $4 $5 $6 $7 $8</span></div>"))
+            add(rule("unused","<div>off</div>",disabled=true))
+            add(rule("dialogue","change",display=false,request=true))
+            add(rule("danger","<script>alert(1)</script>"))
+        }
+        return RpImporter.importPreset(buildJsonObject {
+            put("prompts",buildJsonArray {})
+            put("extensions",buildJsonObject { put("regex_scripts",scripts) })
+        }.toString())
+    }
+
+    @Test fun safeImportPreservesOptOutOrderAndRequestIsolation() {
+        val source = embedded().source
+        val staged = RpExtensions().withPresetCards(source)
+        assertEquals(3, staged.rules.size)
+        assertEquals(listOf(true,true,false), staged.rules.map { it.enabled })
+        assertTrue(staged.rules.all { it.staticHtml && !it.request })
+        assertTrue(staged.rulesEnabled && !staged.interactiveHtml && !staged.choicesEnabled)
+        val off = staged.copy(rulesEnabled=false, visualRulesEnabled=false,
+            rules=staged.rules.map { it.copy(enabled=false) })
+        assertEquals(off, off.withPresetCards(source))
+        val old = RpExtensions(rules=listOf(RpRule("old","hello","existing",request=true)),rulesEnabled=false)
+        val merged = old.withPresetCards(source)
+        assertEquals(old.rules.first(),merged.rules.first())
+        assertFalse(merged.rulesEnabled)
+        assertEquals(4,merged.rules.size)
+    }
+
+    @Test fun completedChatMatchesPreviewAcrossChunksAndKeepsModelInput() = runBlocking {
+        val preset = embedded()
+        val config = RpConfig(enabled=true, preset=preset,
+            extensions=RpExtensions(statusEnabled=true).withPresetCards(preset.source))
+        val story = "dialogue".repeat(1800) + "TAIL"
+        val status = "<status>A|B|C|D|E|F|G|H</status>"
+        val raw = "<note>$story</note>\n$status"
+        val message = UIMessage.assistant(raw).copy(parts=listOf(
+            UIMessagePart.Text("<no"), UIMessagePart.Text("te>$story</note>\n<sta"),
+            UIMessagePart.Text(status.drop(4))))
+        assertEquals(raw, RpExtensionEngine.viewCompatible(config, raw, complete=false).text)
+        val preview = RpExtensionEngine.viewCompatible(config, raw)
+        val rendered = checkNotNull(renderStory(config, message, 0))
+        val text = (rendered.parts.single() as UIMessagePart.Text).text
+        assertEquals(preview.text, text)
+        assertTrue(rendered.status.isEmpty())
+        val blocks = cards(text)
+        assertEquals(2, blocks.size)
+        assertTrue(blocks[0].contains("<details") && blocks[0].contains("<summary>More</summary>"))
+        assertTrue(blocks[0].contains("#112233") && blocks[0].contains(story))
+        assertTrue(blocks[1].contains("text-align:right") && blocks[1].contains("A B C D E F G H"))
+        assertEquals(1, cards(RpExtensionEngine.viewCompatible(config, raw.drop(1)).text).size)
+        val fallback = RpExtensionEngine.viewCompatible(config.copy(extensions=config.extensions.copy(
+            visualRulesEnabled=false)),raw)
+        assertEquals("A|B|C|D|E|F|G|H", fallback.status)
+        val outbound = RpExtensionEngine.request(config, listOf(message), linkedSetOf())
+        assertSame(message, outbound.single())
+        assertEquals(3, message.parts.size)
+        assertEquals(raw, message.parts.joinToString("") { (it as UIMessagePart.Text).text })
+    }
+
+    @Test fun renderedCardsNeverEnterResponsesOrDisplaceWorldAndProfile() = runBlocking {
+        val source = embedded().source
+        val preset = RpImporter.importPreset("""{"prompts":[
+            {"identifier":"charDescription","enabled":true,"marker":true},
+            {"identifier":"style","enabled":true,"content":"STYLE"},
+            {"identifier":"chatHistory","enabled":true,"marker":true},
+            {"identifier":"plot","enabled":true,"content":"PLOT","injection_position":1,"injection_depth":0}
+        ]}""")
+        val config = RpConfig(enabled=true, preset=preset, profile=RpProfile(character="C", description="PROFILE"),
+            world=RpWorld("fixture", listOf(
+                WorldRow("before","WORLD",listOf("ping"),false,true,true),
+                WorldRow("off","DISABLED",emptyList(),true,false,true))),
+            extensions=RpExtensions().withPresetCards(source))
+        val history = listOf(UIMessage.user("ping"), UIMessage.assistant("<note>PLAIN</note>"))
+        val displayed = checkNotNull(renderStory(config, history.last(), 0))
+        assertEquals(1, cards((displayed.parts.single() as UIMessagePart.Text).text).size)
+        val report = assembleRpRequest(config, history)
+        val sent = java.util.concurrent.atomic.AtomicReference<String>()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val buffer = okio.Buffer()
+            checkNotNull(chain.request().body).writeTo(buffer)
+            sent.set(buffer.readUtf8())
+            throw java.io.IOException("local test")
+        }.build()
+        try {
+            me.rerere.ai.provider.providers.openai.OpenAIProvider(client).generateText(
+                me.rerere.ai.provider.ProviderSetting.OpenAI(apiKey="fixture",useResponseApi=true),
+                report.messages,
+                me.rerere.ai.provider.TextGenerationParams(model=me.rerere.ai.provider.Model(
+                    modelId="fixture",displayName="fixture")))
+        } catch (_: java.io.IOException) { /* captured before transport */ }
+        val body = Json.parseToJsonElement(checkNotNull(sent.get())).jsonObject
+        for (marker in listOf("WORLD","PROFILE","STYLE","PLOT","PLAIN","ping")) {
+            assertEquals(1, body.toString().split(marker).size - 1)
+        }
+        assertFalse(body.toString().contains("DISABLED"))
+        assertFalse(body.toString().contains("rp-static-html"))
+        assertTrue(body.getValue("input").toString().contains("<note>PLAIN</note>"))
+    }
+
+    @Test fun reviewedReplacementPersistsThroughBothConversationPathsAndMarkdown() = runBlocking {
+        val preset = embedded()
+        val previous = RpConfig(enabled=true, preset=preset, extensions=RpExtensions(visualRulesEnabled=false))
+        val reviewed = previous.extensions.replaceReviewedRules(RpExtensionImporter.fromSource(preset.source))
+        val draft = previous.copy(extensions=reviewed)
+        val raw = "<note>FIRST\nLAST</note>\n<status>A|B|C|D|E|F|G|H</status>"
+        val message = UIMessage.assistant(raw)
+        for (fresh in listOf(true,false)) {
+            val initial = Conversation(assistantId=Uuid.random(),messageNodes=emptyList(),newConversation=fresh,
+                config=ConversationConfig(rp=if (fresh) RpConfig() else previous))
+            val current = if (fresh) initial else initial.updateCurrentMessages(listOf(message))
+            val safe = draft.tavernMigrate(current.config?.rp, current.currentMessages)
+            val saved = current.withRpDraft(safe, emptyList())
+            val restored = JsonInstant.decodeFromString<ConversationConfig>(
+                JsonInstant.encodeToString(checkNotNull(saved.config))).rp
+            assertEquals(reviewed.rules,restored.extensions.rules)
+            assertTrue(restored.enabled && restored.extensions.rulesEnabled && restored.extensions.visualRulesEnabled)
+            assertFalse(restored.extensions.rules[2].enabled)
+            val output = checkNotNull(renderStory(restored,message,0))
+            val markdown = (output.parts.single() as UIMessagePart.Text).text
+            val blocks = parseMarkdown(markdown).blocks.filterIsInstance<MarkdownBlock.CodeBlock>()
+            assertEquals(2,blocks.size)
+            val html = blocks.map {
+                assertTrue(it.closed)
+                assertEquals(RpStaticBeauty.LANGUAGE,it.language)
+                RpStaticBeauty.document(RpStaticBeauty.decode(it.code),"#111111","#ffffff",false)
+            }
+            assertTrue(html[0].contains("<summary>More</summary>") && html[0].contains("LAST"))
+            assertTrue(html[1].contains("text-align:right") && html[1].contains("A B C D E F G H"))
+        }
+    }
 
     @Test fun entireMessageCanBeWrappedOrRemovedButNotEmpty() {
         val c=config(rule("^([\\s\\S]*)$","<inputs>\n$1\n</inputs>",target=1),

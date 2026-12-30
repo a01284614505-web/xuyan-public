@@ -110,7 +110,11 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.ui.toast.rememberToasterState
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.theme.ChatFontProvider
+import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
 import me.rerere.rikkahub.ui.theme.LocalReadingTheme
+import me.rerere.rikkahub.ui.theme.ReadingTheme
+import me.rerere.rikkahub.ui.theme.readingBodyStyle
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.JsonInstantPretty
@@ -144,6 +148,7 @@ fun ChatExportSheet(
     visible: Boolean,
     onDismissRequest: () -> Unit,
     conversation: Conversation,
+    reading: ReadingTheme,
     selectedMessages: List<UIMessage>
 ) {
     val context = LocalContext.current
@@ -203,6 +208,7 @@ fun ChatExportSheet(
                         context = context,
                         scope = scope,
                         density = density,
+                        reading = reading,
                         conversation = conversation,
                         messages = messages,
                         settings = settings,
@@ -504,6 +510,7 @@ private suspend fun writeImageExport(
     context: Context,
     scope: CoroutineScope,
     density: Density,
+    reading: ReadingTheme,
     conversation: Conversation,
     messages: List<UIMessage>,
     settings: Settings,
@@ -512,13 +519,17 @@ private suspend fun writeImageExport(
     val composer = BitmapComposer(scope)
     val activity = context.getActivity() ?: error("Failed to get activity")
 
+    // BitmapComposer measures up to 10,000 dp. Bound ARGB_8888 to 540 × 10,000
+    // (20.6 MiB) even on xxxhdpi, keeping the system text scale.
+    val exportDensity = Density(1f, density.fontScale)
     val bitmap = composer.composableToBitmap(
         activity = activity,
         width = 540.dp,
-        screenDensity = density,
+        screenDensity = exportDensity,
         content = {
-            CompositionLocalProvider(LocalSettings provides settings) {
+            CompositionLocalProvider(LocalSettings provides settings, LocalDensity provides exportDensity) {
                 ExportedChatImage(
+                    reading = reading,
                     conversation = conversation,
                     messages = messages,
                     options = options
@@ -528,6 +539,7 @@ private suspend fun writeImageExport(
     )
 
     try {
+        check(bitmap.height < 10_000) { context.getString(R.string.chat_page_export_image_too_long) }
         return withContext(Dispatchers.IO) {
             val file = context.appTempFolder.resolve(exportFileName(ChatExportFormat.Image))
             FileOutputStream(file).use { fos ->
@@ -547,6 +559,7 @@ data class ExportOptions(
 
 @Composable
 private fun ExportedChatImage(
+    reading: ReadingTheme,
     conversation: Conversation,
     messages: List<UIMessage>,
     options: ExportOptions = ExportOptions()
@@ -556,6 +569,7 @@ private fun ExportedChatImage(
     val toasterState = rememberToasterState()
     RikkahubTheme {
         CompositionLocalProvider(
+            LocalReadingTheme provides reading,
             LocalNavController provides navigator,
             LocalToaster provides toasterState
         ) {
@@ -596,12 +610,14 @@ private fun ExportedChatImage(
                     }
 
                     // Messages
-                    messages.forEachIndexed { index, message ->
-                        ExportedChatMessage(
-                            message = message,
-                            options = options,
-                            prevMessage = messages.getOrNull(index - 1)
-                        )
+                    ChatFontProvider(LocalSettings.current.displaySetting) {
+                        messages.forEachIndexed { index, message ->
+                            ExportedChatMessage(
+                                message = message,
+                                options = options,
+                                prevMessage = messages.getOrNull(index - 1)
+                            )
+                        }
                     }
 
                     // Watermark
@@ -641,6 +657,15 @@ private fun ExportedChatMessage(
         model?.modelId?.isNotBlank() == true -> model.modelId
         model?.displayName?.isNotBlank() == true -> model.displayName
         else -> "AI"
+    }
+    val font = checkNotNull(LocalChatFontFamily.current)
+    val ratio = settings.displaySetting.fontSizeRatio
+    val body = MaterialTheme.typography.bodyMedium
+    val reading = LocalReadingTheme.current.active
+    val textStyle = when {
+        reading && message.role == MessageRole.ASSISTANT -> readingBodyStyle(font, ratio)
+        reading && message.role == MessageRole.USER -> body.copy(fontSize = 15.sp * ratio, lineHeight = 23.sp * ratio)
+        else -> body.copy(fontFamily = font, fontSize = body.fontSize * ratio, lineHeight = body.lineHeight * ratio)
     }
     val groupedParts = remember(parts) { parts.groupMessageParts() }
     val messageContent: @Composable () -> Unit = {
@@ -693,7 +718,7 @@ private fun ExportedChatMessage(
                         when (val part = block.part) {
                             is UIMessagePart.Text -> {
                                 if (part.text.isNotBlank()) {
-                                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                    ProvideTextStyle(textStyle) {
                                         if (message.role == MessageRole.USER) {
                                             Card(
                                                 shape = MaterialTheme.shapes.medium,
@@ -778,6 +803,7 @@ private fun ChainOfThoughtScope.ExportedReasoningStep(
     reasoning: UIMessagePart.Reasoning,
     expanded: Boolean
 ) {
+    val ratio = LocalSettings.current.displaySetting.fontSizeRatio
     val duration = reasoning.finishedAt?.let { endTime ->
         endTime - reasoning.createdAt
     } ?: (kotlin.time.Clock.System.now() - reasoning.createdAt)
@@ -815,7 +841,11 @@ private fun ChainOfThoughtScope.ExportedReasoningStep(
         content = {
             MarkdownBlock(
                 content = reasoning.reasoning,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = LocalChatFontFamily.current,
+                    fontSize = MaterialTheme.typography.bodySmall.fontSize * ratio,
+                    lineHeight = MaterialTheme.typography.bodySmall.lineHeight * ratio,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

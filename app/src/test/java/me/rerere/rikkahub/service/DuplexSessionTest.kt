@@ -115,4 +115,82 @@ class DuplexSessionTest {
         assertTrue(next.hasIncomingInput(session.duplexUnread.value, session.state.value.currentMessages))
         assertFalse(next.hasIncomingInput(setOf(Uuid.random()), session.state.value.currentMessages))
     }
+
+    @Test fun failedPrimaryWriteDoesNotPublishUnreadAndSameComposerCanRetryOnce() = runBlocking {
+        val initial = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { store.persisted })
+        val input = UIMessage.user("retained draft")
+        var acknowledgements = 0
+        store.beforeWrite = { error("fixture primary write fails") }
+        val result = runCatching {
+            session.appendDuplexSubmission(session.incarnation, input, true, { true }) { acknowledgements++ }
+        }
+        assertTrue(result.isFailure)
+        assertTrue(session.duplexUnread.value.isEmpty())
+        assertTrue(session.duplexInputKnown.value.isEmpty())
+        assertTrue(session.state.value.currentMessages.isEmpty())
+        assertTrue(store.persisted!!.currentMessages.isEmpty())
+        assertEquals(0, acknowledgements)
+        store.beforeWrite = {}
+        repeat(2) { assertTrue(session.appendDuplexSubmission(session.incarnation, input, true, { true })) }
+        assertEquals(listOf(input.id), store.persisted!!.currentMessages.map { it.id })
+        assertEquals(setOf(input.id), session.duplexUnread.value)
+        session.cleanup()
+    }
+
+    @Test fun stopWhileAcceptedInputIsWritingKeepsMessageButDoesNotScheduleAnotherAnswer() = runBlocking {
+        val initial = Conversation.ofId(Uuid.random())
+        val store = FakeConversationStore(initial)
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { store.persisted })
+        val input = UIMessage.user("accepted before stop")
+        val writing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        store.beforeWrite = { writing.complete(Unit); release.await() }
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) {
+            assertTrue(session.appendDuplexSubmission(session.incarnation, input, true, { true }))
+        }
+        writing.await()
+        // In-memory history is staged, but not considered unread until primary commit.
+        assertEquals(input.id, session.state.value.currentMessages.single().id)
+        assertTrue(session.duplexUnread.value.isEmpty())
+        session.inbox.pause()
+        session.duplexUnread.value = emptySet()
+        release.complete(Unit)
+        pending.join()
+        assertEquals(input.id, store.persisted!!.currentMessages.single().id)
+        assertTrue(session.duplexUnread.value.isEmpty())
+        assertTrue(session.inbox.state.value.paused)
+        session.cleanup()
+    }
+
+    @Test fun failureAfterHistoryCommitRetainsDurableMessageWithoutDuplicateOnRetry() = runBlocking {
+        val initial = Conversation.ofId(Uuid.random())
+        var disk = initial
+        var failDerived = true
+        val store = object : ConversationStore {
+            override suspend fun prepareWrite(): (Conversation) -> Conversation = { it }
+            override suspend fun write(previous: Conversation?, current: Conversation) { disk = current }
+            override suspend fun writeTracked(previous: Conversation?, current: Conversation, onCommitted: () -> Unit) {
+                disk = current
+                onCommitted()
+                if (failDerived) error("fixture derived write fails")
+            }
+        }
+        val session = ConversationSession(initial.id, initial, this, store, {})
+        session.initialize(load = { disk })
+        val input = UIMessage.user("committed")
+        assertTrue(runCatching { session.appendDuplexSubmission(session.incarnation, input, true, { true }) }.isFailure)
+        assertEquals(input.id, disk.currentMessages.single().id)
+        assertEquals(input.id, session.state.value.currentMessages.single().id)
+        assertEquals(setOf(input.id), session.duplexUnread.value)
+        failDerived = false
+        assertTrue(session.appendDuplexSubmission(session.incarnation, input, true, { true }))
+        assertEquals(listOf(input.id), disk.currentMessages.map { it.id })
+        assertEquals(setOf(input.id), session.duplexUnread.value)
+        session.cleanup()
+    }
+
 }

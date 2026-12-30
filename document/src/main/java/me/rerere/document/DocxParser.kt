@@ -25,7 +25,7 @@ object DocxParser {
                     var entry = zipStream.nextEntry
                     while (entry != null) {
                         if (entry.name == "word/document.xml") {
-                            return parseDocumentXml(zipStream)
+                            return render(zipStream, strict = false)
                         }
                         entry = zipStream.nextEntry
                     }
@@ -37,39 +37,55 @@ object DocxParser {
         }
     }
 
-    private fun parseDocumentXml(inputStream: InputStream): String {
-        return try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = true
-            val parser = factory.newPullParser()
+    internal fun render(inputStream: InputStream, strict: Boolean): String {
+        val factory = XmlPullParserFactory.newInstance()
+        factory.isNamespaceAware = true
+        val base = factory.newPullParser()
+        val parser = if (!strict) base else object : XmlPullParser by base {
+            override fun next(): Int = base.next().also {
+                require(base.depth <= 96)
+                if (it == XmlPullParser.START_TAG) require(base.attributeCount <= 256)
+            }
+        }
+        if (strict) {
+            require(!parser.getFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL))
+            parser.setInput(inputStream.reader(Charsets.UTF_8))
+        } else {
             parser.setInput(inputStream, "UTF-8")
+        }
 
-            val result = StringBuilder()
-            var inBody = false
+        val result = StringBuilder()
+        var inBody = false
+        var foundBody = false
 
-            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-                when (parser.eventType) {
-                    XmlPullParser.START_TAG -> {
-                        when (parser.name) {
-                            "body" -> inBody = true
-                            "p" -> if (inBody) processParagraph(parser, result)
-                            "tbl" -> if (inBody) processTable(parser, result)
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            when (parser.eventType) {
+                XmlPullParser.START_TAG -> {
+                    if (strict && parser.depth == 1) require(parser.name == "document")
+                    when (parser.name) {
+                        "document" -> if (strict) require(parser.depth == 1 && parser.namespace in WORD_NAMESPACES)
+                        "body" -> {
+                            if (strict) require(!foundBody && parser.depth == 2 && parser.namespace in WORD_NAMESPACES)
+                            foundBody = true
+                            inBody = true
                         }
-                    }
-                    XmlPullParser.END_TAG -> {
-                        if (parser.name == "body") inBody = false
+                        "p" -> if (inBody) processParagraph(parser, result, strict)
+                        "tbl" -> if (inBody) processTable(parser, result, strict)
                     }
                 }
-                parser.next()
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "body") inBody = false
+                }
             }
-
-            result.toString().trim()
-        } catch (e: Exception) {
-            "Error parsing document XML: ${e.message}"
+            if (strict) require(result.length <= LocalDocument.MAX_TEXT)
+            parser.next()
         }
+
+        if (strict) require(foundBody)
+        return result.toString().trim()
     }
 
-    private fun processParagraph(parser: XmlPullParser, result: StringBuilder) {
+    private fun processParagraph(parser: XmlPullParser, result: StringBuilder, strict: Boolean) {
         val paragraphStartDepth = parser.depth
         val paragraphContent = StringBuilder()
         var listInfo: ListInfo? = null
@@ -99,6 +115,7 @@ object DocxParser {
         if (paragraphText.isNotBlank()) {
             when {
                 listInfo != null -> {
+                    if (strict) require(listInfo.level in 0..9)
                     val indent = "  ".repeat(listInfo.level)
                     val marker = if (listInfo.isNumbered) "${listInfo.number}. " else "- "
                     result.append("$indent$marker$paragraphText\n")
@@ -179,7 +196,7 @@ object DocxParser {
         return Pair(isBold, isItalic)
     }
 
-    private fun processTable(parser: XmlPullParser, result: StringBuilder) {
+    private fun processTable(parser: XmlPullParser, result: StringBuilder, strict: Boolean) {
         val tableStartDepth = parser.depth
         val rows = mutableListOf<List<String>>()
 
@@ -204,6 +221,8 @@ object DocxParser {
         // Convert to markdown table
         if (rows.isNotEmpty()) {
             val maxCols = rows.maxOfOrNull { it.size } ?: 0
+
+            if (strict) require(maxCols.toLong() * rows.size <= 16_384)
 
             // Add table rows
             for ((index, row) in rows.withIndex()) {

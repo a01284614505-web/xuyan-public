@@ -1,0 +1,28 @@
+<resources>
+    <string name="rp_lib_title">Character card library</string>
+    <string name="rp_lib_assistant">Default mode, RP and card library</string>
+    <string name="rp_lib_note">Local only, excluded from backup. Keep the original files. PNG artwork is skipped. Scripts and external resources stay inactive.</string>
+    <string name="rp_lib_import">Add JSON / PNG cards (up to 32)</string>
+    <string name="rp_lib_back">Back</string>
+    <string name="rp_lib_stop">Stop import</string>
+    <string name="rp_lib_stopped">Stopped. Saved cards are still available.</string>
+    <string name="rp_lib_limit">Select up to 32 files at once.</string>
+    <string name="rp_lib_storage">Could not read or save a card. Reopen the library to retry.</string>
+    <string name="rp_lib_hide">Dismiss import report</string>
+    <string name="rp_lib_added">Added</string>
+    <string name="rp_lib_duplicate">Already in library</string>
+    <string name="rp_lib_invalid">Unreadable, unsupported or too large (JSON 2 MiB, PNG 8 MiB)</string>
+    <string name="rp_lib_full">Library full (128 cards or 64 MiB)</string>
+    <string name="rp_lib_search">Name, description or tag</string>
+    <string name="rp_lib_favorites">Favorite cards only</string>
+    <string name="rp_lib_empty">No cards to show</string>
+    <string name="rp_lib_star">Favorite card</string>
+    <string name="rp_lib_labels">My labels</string>
+    <string name="rp_lib_rules">Separate with commas. Up to 16 labels of 40 characters each.</string>
+    <string name="rp_lib_save">Save favorite and labels</string>
+    <string name="rp_lib_preview">Preview excerpt · %1$d alternate greetings. Applying replaces draft character fields and opening selection. Review and save in RP. Bind world books separately.</string>
+    <string name="rp_lib_apply">Apply to RP draft</string>
+    <string name="rp_lib_delete">Delete from library</string>
+    <string name="rp_lib_confirm">Delete this card and its labels? Existing stories keep their copies.</string>
+    <string name="rp_lib_review">Ambiguous or mixed file: use the single card import preview to select the intended resource.</string>
+</resources>

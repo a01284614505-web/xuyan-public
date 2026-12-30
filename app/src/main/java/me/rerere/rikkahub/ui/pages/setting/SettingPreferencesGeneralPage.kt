@@ -169,6 +169,12 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                 }
             }
 
+            item {
+                SubagentSettingsCard(settings.networkSetting.subagents, settings) { value ->
+                    vm.updateSettings { it.copy(networkSetting = it.networkSetting.copy(subagents = value)) }
+                }
+            }
+
             item { ToolArchiveSettingsCard() }
 
             item {
@@ -227,6 +233,14 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                         supportingContent = { Text(stringResource(R.string.setting_display_page_enable_auto_scroll_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_enable_auto_scroll_title)) },
                     )
+                    if (displaySetting.enableAutoScroll) {
+                        switchItem(
+                            checked = displaySetting.followReplyAfterSend,
+                            onCheckedChange = { updateDisplaySetting(displaySetting.copy(followReplyAfterSend = it)) },
+                            headlineContent = { Text(stringResource(R.string.setting_display_page_follow_reply)) },
+                            supportingContent = { Text(stringResource(R.string.setting_display_page_follow_reply_desc)) },
+                        )
+                    }
                 }
             }
 

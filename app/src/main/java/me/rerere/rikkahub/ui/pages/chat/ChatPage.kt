@@ -18,6 +18,7 @@ import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +60,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.data.rp.RpConfig
+import kotlinx.coroutines.flow.first
+import me.rerere.rikkahub.data.rp.TavernRuntime
 import me.rerere.rikkahub.data.rp.tavernButtons
+import me.rerere.rikkahub.ui.pages.extensions.rememberTavernHelperEnabled
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
 import dev.chrisbanes.haze.HazeState
@@ -383,8 +387,29 @@ private fun ChatPageContent(
     val liveCallBlocked = loadingJob != null || liveLegacyVoice.isActive || liveOldTtsSpeaking ||
         liveDictation.status !in listOf(ASRStatus.Idle, ASRStatus.Error)
     var showJournal by remember(conversation.id) { mutableStateOf(false) }
+    var showHybrid by remember(conversation.id) { mutableStateOf(false) }
     var showRpEditor by remember(conversation.id) { mutableStateOf(false) }
+    var discussion by remember(conversation, loadingJob) { mutableStateOf(false) }
+    var rewrite by remember(conversation, loadingJob) { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
     var previewMode by rememberSaveable { mutableStateOf(false) }
+    // Only the selected tail, after native layout and a completed send/receive checkpoint.
+    val tail = conversation.messageNodes.lastOrNull()
+    val checkpoint = conversation.config?.rp?.extensions?.tavernCheckpoints?.lastOrNull()
+    val tavernEnabled = rememberTavernHelperEnabled()
+    if (tavernEnabled && !previewMode && tail != null && checkpoint != null) {
+        val message = tail.currentMessage
+        val user = message.role == me.rerere.ai.core.MessageRole.USER
+        val prior = if (user) TavernRuntime.MESSAGE_SENT else TavernRuntime.MESSAGE_RECEIVED
+        val rendered = if (user) TavernRuntime.USER_RENDERED else TavernRuntime.CHARACTER_RENDERED
+        if ("$prior:${message.id}" in checkpoint.events && "$rendered:${message.id}" !in checkpoint.events) {
+            LaunchedEffect(conversation.id, tail.id, message.id, checkpoint.lineage) {
+                androidx.compose.runtime.snapshotFlow {
+                    chatListState.layoutInfo.visibleItemsInfo.any { it.key == tail.id }
+                }.first { it }
+                vm.tavernMessageRendered(message.id, user, checkpoint.lineage)
+            }
+        }
+    }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var historyCleanup by remember(conversation.id) {
@@ -420,7 +445,8 @@ private fun ChatPageContent(
     // 列表滚到标题栏下面时才显示胶囊背景，空页面或在顶部时按钮直接浮在背景上
     // 概览页有自己的列表，切过去后跟着它判断
     val previewListState = rememberLazyListState()
-    val chatScrollAnchor = remember { ChatScrollAnchorState() }
+    val followReply = setting.displaySetting.run { enableAutoScroll && followReplyAfterSend }
+    val chatScrollAnchor = remember(conversation.id, followReply) { ChatScrollAnchorState(followReply) }
     val listScrolledUnderTopBar by remember(chatListState, previewListState) {
         derivedStateOf {
             if (previewMode) previewListState.canScrollBackward else chatListState.canScrollBackward
@@ -433,14 +459,16 @@ private fun ChatPageContent(
         previewMode = false
     }
 
+    ChatImageHost(conversation, setting) {
     AssistantWallpaperTheme(assistant = assistant) {
     Surface(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
-        AssistantBackground(assistant = assistant, modifier = Modifier.chatHazeSource(hazeState))
+        AssistantBackground(assistant = assistant, modifier = Modifier.chatHazeSource(hazeState, zIndex = 0f))
         Scaffold(
             topBar = {
+                Column {
                 TopBar(
                     identity = if (preview || LocalReadingTheme.current.glass) setting.corePersona?.name.orEmpty().ifBlank { assistant.name.ifBlank { currentChatModel?.displayName ?: "助手" } } else null,
                     chooseModel = { if (setting.isNotConfigured()) openModelConnection() else picker.open() },
@@ -451,7 +479,10 @@ private fun ChatPageContent(
                     hazeState = hazeState,
                     showCapsuleBackground = listScrolledUnderTopBar,
                     onJournal = { showJournal = true },
-                    onOpenRp = { showRpEditor = true },
+                    onOpenRp = { showHybrid = true },
+                    onDiscuss = if (conversation.config?.rp?.enabled == true && !liveCallBlocked && !inputState.isEditing()) {
+                        { discussion = true }
+                    } else null,
                     onNewChat = {
                         vm.endConversation()
                         navigateToChatPage(navController)
@@ -473,6 +504,8 @@ private fun ChatPageContent(
                         vm.updateTitle(it)
                     }
                 )
+                StoryPortrait(conversation.id.toString(), conversation.config?.rp, refresh = showRpEditor)
+                }
             },
             bottomBar = {
                 val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
@@ -488,23 +521,32 @@ private fun ChatPageContent(
                 }
                 Column {
                     BackgroundDraftReview(conversation = conversation, idle = loadingJob == null)
-                    if (loadingJob != null && sessionActivity == SessionActivity.Generating &&
-                        !assistant.messageDelivery.realtimeEnabled(conversation.isolatedStory || conversation.config?.rp?.enabled == true) &&
-                        !inputState.isEmpty() && !inputState.isEditing() && currentChatModel != null
+                    val persistent = currentChatModel?.persistentReasoning == true
+                    val modeAvailable = currentChatModel != null && assistant.id == conversation.assistantId &&
+                        assistant.messageDelivery.realtimeAvailable(conversation.isolatedStory, persistent)
+                    val realtime = modeAvailable && assistant.messageDelivery.realtimeEnabled(conversation.isolatedStory, persistent)
+                    // One switch controls delivery; ordinary Send queues by default, realtime
+                    // Send joins the active turn at the next safe tool boundary. Stop remains
+                    // separately available when the composer has a draft.
+                    androidx.compose.foundation.layout.Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                     ) {
-                        androidx.compose.foundation.layout.Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        ) {
-                            TextButton(onClick = {
-                                vm.submitComposer()
-                            }) { Text("排队") }
-                            TextButton(onClick = {
-                                if (vm.submitComposer(interruptJob = loadingJob)) {
-                                    chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                                }
-                            }) { Text(if (messageQueue.messages.isEmpty()) "打断并插话" else "插话并暂停旧队列") }
+                        FilterChip(
+                            selected = realtime,
+                            enabled = modeAvailable,
+                            onClick = { vm.setRealtimeDelivery(conversation.id, assistant.id, !realtime) },
+                            label = { Text(stringResource(if (realtime) R.string.chat_delivery_realtime else R.string.chat_delivery_queue)) },
+                        )
+                        if (loadingJob != null && !inputState.isEmpty()) {
+                            TextButton(onClick = { vm.stopGeneration() }) { Text(stringResource(R.string.chat_delivery_stop)) }
                         }
+                    }
+                    if (!modeAvailable && assistant.messageDelivery.realtime && (persistent || conversation.isolatedStory)) {
+                        Text(stringResource(if (persistent) R.string.chat_delivery_persistent_queue else R.string.chat_delivery_rp_queue),
+                            modifier = Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     ChatInput(
                         onStartVoiceMode = onStartVoiceMode,
@@ -513,8 +555,9 @@ private fun ChatPageContent(
                         state = inputState,
                         messageQueue = messageQueue,
                         onRemoveQueuedMessage = vm::removeQueuedMessage,
-                        onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
-                        onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
+                        queueConversationId = conversation.id,
+                        onBeginEditQueuedMessage = vm::beginScopedQueuedMessageEdit,
+                        onFinishEditQueuedMessage = vm::finishScopedQueuedMessageEdit,
                         onResumeMessageQueue = vm::resumeMessageQueue,
                         runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
                         onShowBackgroundTasks = { showBackgroundTasks = true },
@@ -539,7 +582,7 @@ private fun ChatPageContent(
                                 )
                                 inputState.clearInput()
                             } else {
-                                if (assistant.messageDelivery.realtimeEnabled(conversation.isolatedStory || conversation.config?.rp?.enabled == true)) {
+                                if (realtime) {
                                     chatScrollAnchor.followRealtime()
                                 } else chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                                 vm.submitComposer()
@@ -553,7 +596,7 @@ private fun ChatPageContent(
                                 )
                                 inputState.clearInput()
                             } else {
-                                if (assistant.messageDelivery.realtimeEnabled(conversation.isolatedStory || conversation.config?.rp?.enabled == true)) {
+                                if (realtime) {
                                     chatScrollAnchor.followRealtime()
                                 } else chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                                 vm.submitComposer(answer = false)
@@ -593,8 +636,14 @@ private fun ChatPageContent(
                 onClearAllErrors = onClearAllErrors,
                 onRecompress = vm::recompressCheckpoint,
                 onRegenerate = {
-                    chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
-                    vm.regenerateAtMessage(it)
+                    if (conversation.config?.rp?.enabled == true && it.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
+                        !it.isSynthetic && !it.isRpDirection && !it.isContextCheckpoint
+                    ) {
+                        if (loadingJob == null) rewrite = it
+                    } else {
+                        chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
+                        vm.regenerateAtMessage(it)
+                    }
                 },
                 onEdit = {
                     inputState.beginEditing(it.id, it.parts)
@@ -613,10 +662,16 @@ private fun ChatPageContent(
                     }
                 },
                 onUpdateMessage = { newNode ->
-                    vm.selectMessageNode(newNode.id, newNode.selectIndex)
+                    vm.selectMessageNode(conversation.id, newNode.id, newNode.selectIndex, newNode.currentMessage.id)
                 },
-                onStoryChoice = { source, text, signed ->
-                    val sent = vm.sendStoryChoice(source, text, signed)
+                onRetryTavernMvu = vm::retryPendingTavernMvu,
+                onTavernPageAction = { expected, source, mutation, text, signed, revision ->
+                    vm.submitTavernPage(expected, source, mutation, text, signed, revision).also { accepted ->
+                        if (accepted && text != null) chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                    }
+                },
+                onStoryChoice = { source, text, signed, branch ->
+                    val sent = vm.sendStoryChoice(source, text, signed, branch)
                     if (sent) chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                     sent
                 },
@@ -637,10 +692,10 @@ private fun ChatPageContent(
                     }
                 },
                 onToolApproval = { toolCallId, approved, reason ->
-                    vm.handleToolApproval(toolCallId, approved, reason)
+                    vm.handleToolApproval(conversation, toolCallId, approved, reason)
                 },
                 onToolAnswer = { toolCallId, answer ->
-                    vm.handleToolAnswer(toolCallId, answer)
+                    vm.handleToolAnswer(conversation, toolCallId, answer)
                 },
                 onConversationSystemPromptChange = { newPrompt ->
                     vm.updateConversationSystemPrompt(newPrompt)
@@ -651,9 +706,46 @@ private fun ChatPageContent(
         if (showJournal && !conversation.isolatedStory) {
             me.rerere.rikkahub.ui.pages.memory.CompanionJournalDialog(conversation, assistant) { showJournal = false }
         }
+        if (discussion) {
+            RpDiscussionDialog(
+                provider = { vm.discuss(conversation, it) },
+                onDismiss = { discussion = false },
+                onSelected = {
+                    if (vm.conversation.value == conversation && !inputState.isEditing() && vm.conversationJob.value == null) {
+                        inputState.appendText(it)
+                    }
+                    discussion = false
+                },
+            )
+        }
+        rewrite?.let { message ->
+            RpRewriteDialog(
+                previous = message.rpMacroSeed,
+                preview = { vm.previewRewrite(conversation, message, it) },
+                onDismiss = { rewrite = null },
+                send = { seed ->
+                    rewrite = null
+                    chatScrollAnchor.anchorTurnOf(conversation.messageNodes, message.id)
+                    vm.rewrite(conversation, message, seed)
+                },
+            )
+        }
+        if (showHybrid) {
+            HybridDialog(
+                conversation, assistant, loadingJob != null,
+                currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true && currentChatModel?.persistentReasoning != true,
+                vm, onClose = { showHybrid = false },
+                onEditor = { showHybrid = false; showRpEditor = true },
+                onCreated = { navigateToChatPage(navController, chatId = it.id) },
+            )
+        }
         if (showRpEditor) {
+            // Capture the editor's original conversation/configuration, not a recomposed or
+            // newly selected conversation when an asynchronous sheet action completes.
+            val editorId = conversation.id
+            val editorBasis = remember(editorId) { conversation.config?.rp ?: RpConfig() }
             RpEditor(
-                config = conversation.config?.rp ?: RpConfig(),
+                config = editorBasis,
                 defaultUser = setting.displaySetting.userNickname,
                 defaultCharacter = assistant.name,
                 assistantSystemPrompt = assistant.systemPrompt,
@@ -661,13 +753,22 @@ private fun ChatPageContent(
                 onDismiss = { showRpEditor = false },
                 onSave = { rp ->
                     check(vm.conversationJob.value == null) { "请先停止生成再保存 RP 设置" }
-                    vm.updateConversationRp(rp)
+                    vm.updateConversationRp(editorId, editorBasis, rp)
                 },
-                onPreview = vm::previewConversationRp,
+                onPreview = { rp -> vm.previewConversationRp(editorId, editorBasis, rp) },
+                conversationId = editorId.toString(),
+                supportsAskUser = currentChatModel?.abilities?.contains(ModelAbility.TOOL) == true && currentChatModel?.persistentReasoning != true,
+                modelContextLength = currentChatModel?.contextLength,
+                assistantMaxTokens = assistant.maxTokens,
+                budgetMeasuredTokens = currentChatModel?.let {
+                    me.rerere.ai.provider.actualContextTokens(conversation.currentMessages, it)
+                },
+                globalRequestBudget = setting.networkSetting.maxEstimatedInputTokens,
+                globalRequestBudgetStrict = setting.networkSetting.budgetStrictApproval,
                 onNewStory = if (conversation.messageNodes.size > 1 ||
                     conversation.messageNodes.any { it.role == me.rerere.ai.core.MessageRole.USER } ||
                     conversation.config?.storyFork != null
-                ) { rp -> navigateToChatPage(navController, chatId = vm.startStory(rp).id) } else null,
+                ) { rp -> navigateToChatPage(navController, chatId = vm.startStory(editorId, editorBasis, rp).id) } else null,
             )
         }
 
@@ -747,6 +848,7 @@ private fun ChatPageContent(
         }
     }
     }
+    }
 }
 
 @Composable
@@ -791,8 +893,24 @@ private fun ChatFilesPickerSheet(
                 Text(stringResource(R.string.setting_provider_page_reasoning) + " · " + assistant.reasoningLevel.name)
             }
         }
+        val generateImage = LocalChatImage.current
+        if (generateImage != null) {
+            TextButton(onClick = {
+                dismissAll()
+                generateImage(null, inputState.textContent.text.toString())
+            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.chat_image_generate)) }
+        }
         val rp = conversation.config?.rp
+        val tavernEnabled = rememberTavernHelperEnabled()
         val scriptJob by vm.conversationJob.collectAsStateWithLifecycle()
+        if (rp?.enabled == true && tavernEnabled && scriptJob == null && !inputState.isEditing()) {
+            TavernPageMenu(conversation) { draft ->
+                if (vm.conversation.value == conversation && vm.conversationJob.value == null && !inputState.isEditing()) {
+                    inputState.appendText(draft)
+                    dismissAll()
+                }
+            }
+        }
         TextButton(enabled = !liveCallBlocked, onClick = {
             dismissAll()
             focusManager.clearFocus(force = true)
@@ -802,13 +920,13 @@ private fun ChatFilesPickerSheet(
         var scriptButtons by remember(conversation.id) {
             mutableStateOf<List<me.rerere.rikkahub.data.rp.TavernVisibleButton>>(emptyList())
         }
-        LaunchedEffect(rp, conversation.messageNodes, scriptJob) {
-            scriptButtons = if (scriptJob != null || rp == null) emptyList()
+        LaunchedEffect(rp, conversation.messageNodes, scriptJob, tavernEnabled) {
+            scriptButtons = if (!tavernEnabled || scriptJob != null || rp == null) emptyList()
                 else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    rp.tavernButtons(conversation.currentMessages)
+                    rp.tavernButtons(conversation.currentMessages, tavernEnabled)
                 }
         }
-        if (scriptButtons.isNotEmpty()) {
+        if (tavernEnabled && scriptButtons.isNotEmpty()) {
             val buttonScope = rememberCoroutineScope()
             var buttonDialog by remember(conversation.id) { mutableStateOf(false) }
             var invoking by remember(conversation.id) { mutableStateOf(false) }
@@ -822,7 +940,7 @@ private fun ChatFilesPickerSheet(
                     androidx.compose.foundation.lazy.LazyColumn {
                         items(scriptButtons.size) { i ->
                             val button = scriptButtons[i]
-                            TextButton(enabled = !invoking && scriptJob == null, onClick = {
+                            TextButton(enabled = !invoking && scriptJob == null && !inputState.isEditing(), onClick = {
                                 invoking = true
                                 buttonScope.launch {
                                     try {
@@ -914,6 +1032,7 @@ private fun TopBar(
     showCapsuleBackground: Boolean,
     onJournal: () -> Unit,
     onOpenRp: () -> Unit,
+    onDiscuss: (() -> Unit)?,
     onNewChat: () -> Unit,
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
@@ -1015,6 +1134,7 @@ private fun TopBar(
                     enabled = conversation.messageNodes.isNotEmpty(),
                     onJournal = onJournal.takeUnless { conversation.isolatedStory },
                     onOpenRp = onOpenRp,
+                    onDiscuss = onDiscuss,
                     onEndChat = onNewChat,
                     onShowOverview = onShowOverview,
                     onExport = onExport,
@@ -1069,6 +1189,7 @@ private fun ChatPageMenu(
     enabled: Boolean,
     onJournal: (() -> Unit)?,
     onOpenRp: () -> Unit,
+    onDiscuss: (() -> Unit)?,
     onEndChat: () -> Unit,
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
@@ -1118,9 +1239,11 @@ private fun ChatPageMenu(
             onDismissRequest = { expanded = false },
         ) {
             if (!manage) {
-                MenuItem("对话列表", HugeIcons.LeftToRightListBullet, 0, 3, onClick = onShowOverview)
-                MenuItem("RP 设置", HugeIcons.Setting07, 1, 3, itemEnabled = true, onClick = onOpenRp)
-                MenuItem("会话管理", HugeIcons.MoreVertical, 2, 3, itemEnabled = enabled || onJournal != null) {
+                val count = if (onDiscuss == null) 3 else 4
+                MenuItem("对话列表", HugeIcons.LeftToRightListBullet, 0, count, onClick = onShowOverview)
+                if (onDiscuss != null) MenuItem("场外讨论", HugeIcons.LeftToRightListBullet, 1, count, itemEnabled = true, onClick = onDiscuss)
+                MenuItem("角色卡 · 世界书 · RP 设置", HugeIcons.Setting07, count - 2, count, itemEnabled = true, onClick = onOpenRp)
+                MenuItem("会话管理", HugeIcons.MoreVertical, count - 1, count, itemEnabled = enabled || onJournal != null) {
                     manage = true
                     expanded = true
                 }

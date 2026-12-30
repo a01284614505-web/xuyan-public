@@ -120,7 +120,7 @@ class RpCardTest {
         val bytes = png(fixture)
         assertEquals(card(), RpCardImporter.importCard(bytes))
         assertThrows(IllegalArgumentException::class.java) { RpCardImporter.importCard(byteArrayOf()) }
-        assertThrows(IllegalArgumentException::class.java) { RpCardImporter.importCard(ByteArray(RpCardImporter.MAX_FILE_BYTES + 1)) }
+        assertThrows(IllegalArgumentException::class.java) { RpCardImporter.importCard(ByteArray(RpCardImporter.MAX_JSON_BYTES + 1)) }
         assertThrows(IllegalArgumentException::class.java) { RpCardImporter.importCard("{}".toByteArray()) }
         assertThrows(IllegalArgumentException::class.java) { RpCardImporter.importCard(bytes.copyOf(bytes.size - 1)) }
         val corrupt = bytes.copyOf().apply { this[20] = (this[20].toInt() xor 1).toByte() }

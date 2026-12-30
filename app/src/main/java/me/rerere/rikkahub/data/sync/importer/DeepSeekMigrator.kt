@@ -11,6 +11,8 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.sync.copyBackupTo
+import me.rerere.rikkahub.data.sync.transferBudget
 import java.io.File
 
 /** 把 DeepSeek 导出的 ZIP 导入到当前助手，备份页和快速入门页共用。 */
@@ -27,7 +29,7 @@ class DeepSeekMigrator(
             requireNotNull(context.contentResolver.openInputStream(uri)) {
                 context.getString(R.string.backup_page_import_deepseek_read_error)
             }.use { input ->
-                tempFile.outputStream().use { output -> input.copyTo(output) }
+                tempFile.outputStream().use { output -> input.copyBackupTo(output, tempFile.transferBudget()) }
             }
             import(tempFile)
         } finally {
@@ -53,7 +55,9 @@ class DeepSeekMigrator(
                 filesManager.getFile(entity).toUri().toString()
             },
             onConversation = { conversation ->
-                conversationRepository.insertConversation(conversation.bindConfig(currentSettings))
+                check(conversationRepository.insertImportedConversationIfAbsent(conversation.bindConfig(currentSettings))) {
+                    "Conversation already imported concurrently. Retry to skip existing conversations."
+                }
             },
         )
     }

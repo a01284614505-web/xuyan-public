@@ -32,10 +32,13 @@ internal object RpVisualRegex {
 """
     private val roleMacro = Regex("\\{\\{(char|user)\\}\\}", RegexOption.IGNORE_CASE)
 
-    suspend fun transform(rule: RpRule, profile: RpProfile, raw: String, marker: String): String {
-        require(rule.extendedVisual && rule.display && !rule.request && rule.expression.length in 1..2048)
+    suspend fun transform(
+        rule: RpRule, profile: RpProfile, raw: String, marker: String,
+        onMatch: (IntRange) -> Unit = {},
+    ): String {
+        require(rule.extendedVisual && rule.display && !rule.request && !rule.browserOnly && rule.expression.length in 1..2048)
         require(rule.flags.length <= 6 && rule.flags.all { it in "gimsuy" } && rule.flags.toSet().size == rule.flags.length)
-        require(rule.replacement.length <= if (rule.staticHtml) 32768 else 1024)
+        require(rule.replacement.length <= 32768)
         require(raw.length <= 65536 && rule.trimStrings.size <= 16)
         val source = if (rule.escapedFindMacros) roleMacro.replace(rule.expression) {
             val name = if (it.groupValues[1].equals("char", true)) profile.character else profile.user
@@ -68,6 +71,7 @@ internal object RpVisualRegex {
             val start = match.getValue("start").jsonPrimitive.int
             val end = match.getValue("end").jsonPrimitive.int
             require(start >= cursor && end > start && end <= raw.length)
+            onMatch(start until end)
             val groups = match.getValue("groups").jsonArray
             val named = match.getValue("named").jsonObject
             out.append(raw, cursor, start)

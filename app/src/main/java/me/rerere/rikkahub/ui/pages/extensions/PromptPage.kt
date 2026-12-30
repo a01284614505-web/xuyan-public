@@ -503,6 +503,7 @@ private fun ModeInjectionEditSheet(
                     }
                 }
 
+                DocumentImport(injection.content) { onEdit(injection.copy(content = it)) }
                 OutlinedTextField(
                     value = injection.content,
                     onValueChange = { onEdit(injection.copy(content = it)) },

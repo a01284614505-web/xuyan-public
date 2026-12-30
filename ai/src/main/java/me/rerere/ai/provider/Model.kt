@@ -21,6 +21,10 @@ data class Model(
     val contextLength: Int = 1_000_000,
     // Explicit opt-in for this model configuration; never inferred from its ID.
     val persistentReasoning: Boolean = false,
+    // null preserves direct x.ai legacy behavior; relays opt in/out explicitly.
+    val imageSizeSupported: Boolean? = null,
+    // null preserves direct OpenRouter legacy reference transport.
+    val imageEditViaGenerations: Boolean? = null,
 )
 
 /**

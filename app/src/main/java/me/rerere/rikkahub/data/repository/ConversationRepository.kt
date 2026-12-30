@@ -1,16 +1,25 @@
 package me.rerere.rikkahub.data.repository
 
 import android.database.sqlite.SQLiteBlobTooBigException
+import android.database.CursorWindowAllocationException
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.PagingSource
 import androidx.paging.map
 import androidx.room.withTransaction
+import java.time.Instant
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.db.AppDatabase
@@ -25,8 +34,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.utils.JsonInstant
-import java.time.Instant
-import kotlin.uuid.Uuid
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 
 class ConversationRepository(
     private val conversationDAO: ConversationDAO,
@@ -36,6 +44,12 @@ class ConversationRepository(
     private val filesManager: FilesManager,
     private val messageFtsManager: MessageFtsManager,
 ) {
+    private val mutationMutex = Mutex()
+    private val rebuildMutex = Mutex()
+
+    @Volatile
+    private var indexGeneration = 0L
+
     companion object {
         private const val PAGE_SIZE = 20
         private const val INITIAL_LOAD_SIZE = 40
@@ -323,21 +337,26 @@ class ConversationRepository(
         }.toMap()
     }
 
-    suspend fun insertConversation(conversation: Conversation) {
+    suspend fun insertConversation(conversation: Conversation) = insertConversationTracked(conversation) {}
+
+    internal suspend fun insertConversationTracked(conversation: Conversation, onCommitted: () -> Unit) = mutationMutex.withLock {
         database.withTransaction {
-            conversationDAO.insert(
-                conversationToConversationEntity(conversation)
-            )
+            val entity = conversationToConversationEntity(conversation)
+            conversationDAO.insert(entity)
+            requireReadableConversationRow(entity.id, entity.config)
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
         }
-        messageFtsManager.indexConversation(conversation)
+        onCommitted()
+        withIndexRecovery { messageFtsManager.indexConversation(conversation) }
     }
 
     /** Import-only insert: do not replace or update an existing conversation, even across concurrent imports. */
-    suspend fun insertImportedConversationIfAbsent(conversation: Conversation): Boolean {
-        return database.withTransaction {
+    suspend fun insertImportedConversationIfAbsent(conversation: Conversation): Boolean = mutationMutex.withLock {
+        database.withTransaction {
             if (conversationDAO.existsById(conversation.id.toString())) return@withTransaction false
-            conversationDAO.insert(conversationToConversationEntity(conversation))
+            val entity = conversationToConversationEntity(conversation)
+            conversationDAO.insert(entity)
+            requireReadableConversationRow(entity.id, entity.config)
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
             // Include full-text indexing in the import transaction; a failed
             // index write must not leave an incomplete conversation on retry.
@@ -346,19 +365,26 @@ class ConversationRepository(
         }
     }
 
-    suspend fun updateConversation(conversation: Conversation) {
+    suspend fun updateConversation(conversation: Conversation) = updateConversationTracked(conversation) {}
+
+    internal suspend fun updateConversationTracked(
+        conversation: Conversation, previous: Conversation? = null, onCommitted: () -> Unit,
+    ) = mutationMutex.withLock {
         database.withTransaction {
-            conversationDAO.update(
-                conversationToConversationEntity(conversation)
-            )
+            val entity = conversationToConversationEntity(conversation)
+            conversationDAO.update(entity)
+            if (conversationRowContentChanged(previous, conversation)) {
+                requireReadableConversationRow(entity.id, entity.config)
+            }
             // 删除旧的节点，插入新的节点
             messageNodeDAO.deleteByConversation(conversation.id.toString())
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
         }
-        messageFtsManager.indexConversation(conversation)
+        onCommitted()
+        withIndexRecovery { messageFtsManager.indexConversation(conversation) }
     }
 
-    suspend fun deleteConversation(conversation: Conversation) {
+    suspend fun deleteConversation(conversation: Conversation) = mutationMutex.withLock {
         // 获取完整的 Conversation（包含 messageNodes）以正确清理文件
         val fullConversation = if (conversation.messageNodes.isEmpty()) {
             getConversationById(conversation.id) ?: conversation
@@ -366,7 +392,6 @@ class ConversationRepository(
             conversation
         }
         val conversationId = conversation.id.toString()
-        messageFtsManager.deleteConversation(conversationId)
         database.withTransaction {
             // 收藏表和会话没有外键，要单独删
             favoriteDAO.deleteNodeFavoritesOfConversation(conversationId)
@@ -374,6 +399,9 @@ class ConversationRepository(
             conversationDAO.delete(
                 conversationToConversationEntity(conversation)
             )
+        }
+        withContext(NonCancellable) {
+            withIndexRecovery { messageFtsManager.deleteConversation(conversationId) }
         }
         filesManager.deleteChatFiles(fullConversation.files)
     }
@@ -390,22 +418,54 @@ class ConversationRepository(
         keyword: String,
         sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
         assistantId: Uuid? = null,
-    ) = messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+    ) = withIndexRecovery {
+        messageFtsManager.search(keyword, sort, assistantId?.let { listOf(it.toString()) })
+    }
 
     /** 只在 [assistantIds] 这些助手的对话里搜索 */
     suspend fun searchMessagesOfAssistants(keyword: String, assistantIds: Set<Uuid>) =
-        messageFtsManager.search(keyword, MessageSearchSort.RELEVANCE, assistantIds.map { it.toString() })
+        withIndexRecovery {
+            messageFtsManager.search(keyword, MessageSearchSort.RELEVANCE, assistantIds.map { it.toString() })
+        }
+
+    // Lock order: mutation (writes only), rebuild, Room transaction. No recovery
+    // from inside a transaction, including imports and the refill itself.
+    private suspend fun <T> withIndexRecovery(block: suspend () -> T): T {
+        val observed = indexGeneration
+        return try {
+            block()
+        } catch (failure: SQLiteDatabaseCorruptException) {
+            rebuildMutex.withLock {
+                if (observed == indexGeneration) {
+                    database.withTransaction {
+                        if (!messageFtsManager.resetIfOnlyIndexCorrupt()) throw failure
+                        populateIndexes { _, _ -> }
+                    }
+                    indexGeneration++
+                }
+            }
+            // Retry once after a confirmed rebuild. Persistent JOIN errors propagate.
+            block()
+        }
+    }
 
     suspend fun rebuildAllIndexes(onProgress: (current: Int, total: Int) -> Unit = { _, _ -> }) {
-        messageFtsManager.deleteAll()
-        val allIds = conversationDAO.getAllIds()
-        val total = allIds.size
-        allIds.forEachIndexed { index, id ->
-            val entity = conversationDAO.getConversationById(id) ?: return@forEachIndexed
+        rebuildMutex.withLock {
+            database.withTransaction {
+                messageFtsManager.deleteAll()
+                populateIndexes(onProgress)
+            }
+            indexGeneration++
+        }
+    }
+
+    private suspend fun populateIndexes(onProgress: (Int, Int) -> Unit) {
+        val ids = conversationDAO.getAllIds()
+        ids.forEachIndexed { index, id ->
+            val entity = checkNotNull(conversationDAO.getConversationById(id))
             val nodes = loadMessageNodes(entity.id)
-            val conversation = conversationEntityToConversation(entity, nodes)
-            messageFtsManager.indexConversation(conversation)
-            onProgress(index + 1, total)
+            messageFtsManager.indexConversation(conversationEntityToConversation(entity, nodes))
+            onProgress(index + 1, ids.size)
         }
     }
 
@@ -418,14 +478,14 @@ class ConversationRepository(
             createAt = conversation.createAt.toEpochMilli(),
             updateAt = conversation.updateAt.toEpochMilli(),
             assistantId = conversation.assistantId.toString(),
-            chatSuggestions = JsonInstant.encodeToString(conversation.chatSuggestions),
+            chatSuggestions = JsonInstant.encodeToString(conversation.chatSuggestions).replaceLoneSurrogates(),
             isPinned = conversation.isPinned,
             customSystemPrompt = conversation.customSystemPrompt ?: "",
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
-            config = conversation.config?.let { JsonInstant.encodeToString(it) } ?: "",
+            config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
         )
     }
 
@@ -475,29 +535,57 @@ class ConversationRepository(
     /**
      * 只更新会话持有的配置（含注入绑定和工作目录），不重写消息节点。
      */
-    suspend fun updateConversationConfig(conversation: Conversation) {
-        conversationDAO.updateConfig(
-            id = conversation.id.toString(),
-            config = conversation.config?.let { JsonInstant.encodeToString(it) } ?: "",
-            modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
-            lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
-            workspaceCwd = conversation.workspaceCwd ?: "",
-        )
+    suspend fun updateConversationConfig(conversation: Conversation) = mutationMutex.withLock {
+        database.withTransaction {
+            val serialized = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: ""
+            conversationDAO.updateConfig(
+                id = conversation.id.toString(),
+                config = serialized,
+                modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
+                lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
+                workspaceCwd = conversation.workspaceCwd ?: "",
+            )
+            requireReadableConversationRow(conversation.id.toString(), serialized)
+        }
     }
 
-    suspend fun updateTitle(conversationId: Uuid, title: String) {
+    /**
+     * Must run after the changed row is written and BEFORE the enclosing Room transaction commits.
+     * SELECT * exercises the actual device database CursorWindow, including all metadata columns.
+     * A reflected desired window size is not proof of effective capacity.
+     */
+    private suspend fun requireReadableConversationRow(id: String, expectedConfig: String? = null) {
+        val row = try {
+            conversationDAO.getConversationById(id)
+        } catch (e: SQLiteBlobTooBigException) {
+            throw conversationRowTooLarge(expectedConfig?.let(::storageUtf8Bytes), e)
+        } catch (e: CursorWindowAllocationException) {
+            throw conversationRowTooLarge(expectedConfig?.let(::storageUtf8Bytes), e)
+        }
+        requireConversationConfigReadback(expectedConfig, row?.config)
+    }
+
+    // These independently editable, variable-length columns share the same physical row.
+    suspend fun updateTitle(conversationId: Uuid, title: String) = editReadableConversationRow(conversationId) {
         conversationDAO.updateTitle(conversationId.toString(), title)
     }
 
-    suspend fun updateCustomSystemPrompt(conversationId: Uuid, customSystemPrompt: String?) {
+    suspend fun updateCustomSystemPrompt(conversationId: Uuid, customSystemPrompt: String?) = editReadableConversationRow(conversationId) {
         conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt ?: "")
     }
 
-    suspend fun updateChatSuggestions(conversationId: Uuid, chatSuggestions: List<String>) {
+    suspend fun updateChatSuggestions(conversationId: Uuid, chatSuggestions: List<String>) = editReadableConversationRow(conversationId) {
         conversationDAO.updateChatSuggestions(
             id = conversationId.toString(),
-            chatSuggestions = JsonInstant.encodeToString(chatSuggestions),
+            chatSuggestions = JsonInstant.encodeToString(chatSuggestions).replaceLoneSurrogates(),
         )
+    }
+
+    private suspend fun editReadableConversationRow(id: Uuid, edit: suspend () -> Unit) = mutationMutex.withLock {
+        database.withTransaction {
+            edit()
+            requireReadableConversationRow(id.toString())
+        }
     }
 
     /**
@@ -536,21 +624,28 @@ class ConversationRepository(
             while (true) {
                 val page = try {
                     messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)
-                } catch (e: SQLiteBlobTooBigException) {
-                    e.printStackTrace()
-                    offset += pageSize
-                    continue
                 } catch (e: CancellationException) {
-                    // CancellationException 是 IllegalStateException 的子类，必须先重新抛出，否则取消后会在事务内无限循环
                     throw e
-                } catch (e: IllegalStateException) {
-                    e.printStackTrace()
-                    offset += pageSize
-                    continue
+                } catch (e: RuntimeException) {
+                    if (e !is SQLiteBlobTooBigException && e !is IllegalStateException) throw e
+                    // Never skip a failed page. Saving a partial conversation replaces every node.
+                    val headers = messageNodeDAO.nodeHeaders(conversationId, pageSize, offset)
+                    if (headers.isEmpty()) throw e
+                    headers.map { header ->
+                        val json = readNodeText(header.chars) { start, size ->
+                            messageNodeDAO.messageSlice(header.id, start, size)
+                        }
+                        MessageNodeEntity(header.id, conversationId, header.nodeIndex, json, header.selectIndex)
+                    }
                 }
                 if (page.isEmpty()) break
                 page.forEach { entity ->
-                    val messages = JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
+                    val messages = try {
+                        JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
+                    } catch (_: SerializationException) {
+                        // Decoder errors can contain private text. Never guess or skip a row.
+                        throw SerializationException("Cannot decode conversation message node")
+                    }
                     val nodeId = Uuid.parse(entity.id)
                     nodes.add(
                         MessageNode(
@@ -573,7 +668,7 @@ class ConversationRepository(
                 id = node.id.toString(),
                 conversationId = conversationId,
                 nodeIndex = index,
-                messages = JsonInstant.encodeToString(node.messages),
+                messages = JsonInstant.encodeToString(node.messages).replaceLoneSurrogates(),
                 selectIndex = node.selectIndex
             )
         }

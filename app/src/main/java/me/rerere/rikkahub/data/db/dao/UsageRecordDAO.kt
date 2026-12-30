@@ -10,6 +10,10 @@ interface UsageRecordDAO {
     @Insert
     suspend fun insert(record: UsageRecordEntity)
 
+    /** Includes unknown historical provider IDs; an incomplete reference history cannot prove disuse. */
+    @Query("SELECT DISTINCT provider_id FROM usage_record")
+    suspend fun getUsedProviderIds(): List<String?>
+
     @Query(
         "SELECT COALESCE(SUM(prompt_tokens), 0) AS promptTokens, " +
             "COALESCE(SUM(completion_tokens), 0) AS completionTokens, " +

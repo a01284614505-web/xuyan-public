@@ -1,0 +1,36 @@
+<resources>
+    <string name="subagents_title">子代理</string>
+    <string name="subagents_enable">启用子代理</string>
+    <string name="subagents_description">在支持工具的普通对话里，经确认后向多个独立助手派发任务。成员使用各自模型，不继承私聊历史或工具。</string>
+    <string name="subagents_concurrency">全局并发策略</string>
+    <string name="subagents_auto">自动</string>
+    <string name="subagents_custom">自定义</string>
+    <string name="subagents_unlimited">不限</string>
+    <string name="subagents_auto_hint">自动建议 %1$d 个并发请求。自定义和不限不受该建议约束；供应商限流仍适用。降低并发时在途请求继续，调高时放行等待项。</string>
+    <string name="subagents_custom_count">自定义并发数（1 为串行）</string>
+    <string name="subagents_task_count">每次确认任务数</string>
+    <string name="subagents_timeout">单项超时（秒）</string>
+    <string name="subagents_input_limit">每项输入上下文（字符）</string>
+    <string name="subagents_result_limit">每项结果保留（字符）</string>
+    <string name="subagents_approval_hint">仅确认你希望发送给已配置供应商的任务。停止主任务会取消全部；失败/中断的任务需要重新确认新的批次。</string>
+    <string name="subagents_queued">排队</string>
+    <string name="subagents_running">运行中</string>
+    <string name="subagents_succeeded">已完成</string>
+    <string name="subagents_failed">失败</string>
+    <string name="subagents_skipped">已跳过</string>
+    <string name="subagents_interrupted">已中断</string>
+    <string name="subagents_cancelled">已取消</string>
+    <string name="subagents_cancel_task">取消此任务</string>
+    <string name="subagents_members">助手成员</string>
+    <string name="subagents_members_hint">选定现有助手后，主助手可在确认的任务中调用它们。各成员使用自己的模型和角色设定，不读取私聊历史或继承工具。设备时间可单独授权。</string>
+    <string name="subagents_member_count">助手成员（%1$d）</string>
+    <string name="subagents_member_unavailable">成员不可用或配置已变化</string>
+    <string name="subagents_clock_permission">仅允许读取设备时间</string>
+    <string name="subagents_limits">并发与限制</string>
+    <string name="subagents_parent_member">当前助手</string>
+    <string name="subagents_retry_hint">若要恢复，请让主助手仅重新派发这些任务，并重新确认：%1$s</string>
+    <string name="subagents_batch_count">团队 · %1$d 项任务</string>
+    <string name="subagents_progress_count">团队 · 完成 %1$d/%2$d</string>
+    <string name="subagents_copy_retry">复制恢复请求</string>
+    <string name="subagents_retry_prompt">从派发批次 %2$s 中仅重新执行失败或中断任务 %1$s，复用已有成功结果作为上下文，并向我确认新批次。</string>
+</resources>

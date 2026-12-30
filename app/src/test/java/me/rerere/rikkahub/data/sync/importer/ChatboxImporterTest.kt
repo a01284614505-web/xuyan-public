@@ -127,6 +127,61 @@ class ChatboxImporterTest {
         assertEquals("Alternative answer", (assistantNode.messages[0].parts.single() as UIMessagePart.Text).text)
         assertEquals("Current answer", (assistantNode.currentMessage.parts.single() as UIMessagePart.Text).text)
         assertNotNull(assistantNode.currentMessage.modelId)
+
+        // Retry after the local user edited the existing provider.
+        val existing = result.providers.single() as me.rerere.ai.provider.ProviderSetting.OpenAI
+        val edited = existing.copy(apiKey = "different-synthetic-key")
+        val retry = runCatching {
+            ChatboxImporter.importStreaming(backup, conversation.assistantId, listOf(edited),
+                saveImage = { error("Must reject before saving files") },
+                onConversation = { error("Must reject before writing history") })
+        }
+        assertTrue(retry.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(result.providers.newProvidersFor(listOf(existing)).isEmpty())
+    }
+
+    @Test
+    fun duplicateMessageIdsRejectTheSessionBeforeInsertion() = runBlocking {
+        val backup = temporaryFolder.newFile("duplicate.zip")
+        ZipOutputStream(backup.outputStream()).use { zip ->
+            zip.writeEntry("manifest.json", """
+                {"format":"chatbox-backup","formatVersion":2,"sessions":[{"id":"s","path":"s.json"}]}
+            """.trimIndent().encodeToByteArray())
+            zip.writeEntry("s.json", """
+                {"id":"s","messages":[{"id":"x","role":"user","content":"first"},
+                    {"id":"x","role":"assistant","content":"second"}]}
+            """.trimIndent().encodeToByteArray())
+        }
+        val result = runCatching {
+            ChatboxImporter.importStreaming(backup, Uuid.random(), emptyList(), onConversation = { error("Unexpected insertion") })
+        }
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun importedHistoryCannotReadLocalUrisOrRunUnfinishedCalls() = runBlocking {
+        val backup = temporaryFolder.newFile("foreign.zip")
+        ZipOutputStream(backup.outputStream()).use { zip ->
+            zip.writeEntry("manifest.json", """
+                {"format":"chatbox-backup","formatVersion":2,"sessions":[{"id":"s","path":"s.json"}]}
+            """.trimIndent().encodeToByteArray())
+            zip.writeEntry("s.json", """
+                {"id":"s","messages":[
+                    {"id":"u","role":"user","contentParts":[
+                        {"type":"text","text":"keep"},
+                        {"type":"image","url":"file:///synthetic/private.png"},
+                        {"type":"image","url":"content://synthetic/secret"}]},
+                    {"id":"a","role":"assistant","contentParts":[
+                        {"type":"tool-call","toolCallId":"write","toolName":"write","args":{}}]}
+                ]}
+            """.trimIndent().encodeToByteArray())
+        }
+        val saved = mutableListOf<Conversation>()
+        val result = ChatboxImporter.importStreaming(backup, Uuid.random(), emptyList(), onConversation = { saved += it })
+        assertEquals(2, result.skippedImageParts)
+        val messages = saved.single().currentMessages
+        assertEquals("keep", (messages.first().parts.single() as UIMessagePart.Text).text)
+        assertTrue(messages.last().getTools().single().isExecuted)
     }
 
     private fun ZipOutputStream.writeEntry(path: String, bytes: ByteArray) {

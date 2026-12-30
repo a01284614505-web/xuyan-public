@@ -1,0 +1,9 @@
+<resources>
+    <string name="rp_native_send">點選選項，直接傳送並續寫</string>
+    <string name="rp_native_choices">劇情選項</string>
+    <string name="rp_native_status">劇情狀態列與 MVU 變數</string>
+    <string name="rp_native_help">點選原生選項會原樣傳送，也可以自由輸入。舊範本沿用草稿或署名設定。</string>
+    <string name="rp_native_rules">MVU 欄位限制</string>
+    <string name="rp_native_rule_help">必填路徑支援 integer、number、boolean、string。數值可設 min、max，文字可設 maxLength。填 {} 清除。</string>
+    <string name="rp_native_invalid">請檢查 JSON 路徑、型別和範圍。</string>
+</resources>

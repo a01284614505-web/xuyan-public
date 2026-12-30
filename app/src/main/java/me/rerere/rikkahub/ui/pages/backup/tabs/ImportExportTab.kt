@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.toast.ToastType
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
@@ -31,17 +33,18 @@ import me.rerere.hugeicons.stroke.FileExport
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.WebDavConfig
+import me.rerere.rikkahub.data.sync.copyBackupTo
+import me.rerere.rikkahub.data.sync.transferBudget
 import me.rerere.rikkahub.data.sync.importer.DeepSeekImportResult
 import me.rerere.rikkahub.data.sync.importer.OperitImportResult
 import me.rerere.rikkahub.data.sync.importer.OperitImporter
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
+import me.rerere.rikkahub.ui.pages.backup.ChatboxRestoreResult
 import me.rerere.rikkahub.ui.pages.backup.components.BackupActionIcon
 import me.rerere.rikkahub.ui.pages.backup.components.backupContentItem
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -59,145 +62,91 @@ fun ImportExportTab(
     var showImportConfirmDialog by remember { mutableStateOf(false) }
     var deepSeekImportResult by remember { mutableStateOf<DeepSeekImportResult?>(null) }
     var operitImportResult by remember { mutableStateOf<OperitImportResult?>(null) }
+    var chatboxResult by remember { mutableStateOf<ChatboxRestoreResult?>(null) }
 
-    // 导入类型：local、chatbox、cherry、deepseek
-    var importType by remember { mutableStateOf("local") }
+    // Preserve the selected parser across recreation while the system picker is open.
+    var importType by rememberSaveable { mutableStateOf("local") }
 
-    // 创建文件保存的launcher
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
-        uri?.let { targetUri ->
-            scope.launch {
-                isExporting = true
-                runCatching {
-                    // 导出文件
-                    val exportFile = vm.exportToFile()
-
-                    // 复制到用户选择的位置
-                    context.contentResolver.openOutputStream(targetUri)?.use { outputStream ->
-                        FileInputStream(exportFile).use { inputStream ->
-                            inputStream.copyTo(outputStream)
+        if (uri == null || isExporting || isRestoring) return@rememberLauncherForActivityResult
+        isExporting = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    vm.exportToFile { file ->
+                        val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) {
+                            "无法写入备份文件"
+                        }
+                        output.use { destination ->
+                            val size = file.length()
+                            val copied = file.inputStream().use { it.copyBackupTo(destination, size) }
+                            check(size > 0 && copied == size) { "备份文件不完整" }
                         }
                     }
-
-                    // 清理临时文件
-                    exportFile.delete()
-
-                    toaster.show(
-                        context.getString(R.string.backup_page_backup_success),
-                        type = ToastType.Success
-                    )
-                }.onFailure { e ->
-                    e.printStackTrace()
-                    toaster.show(
-                        context.getString(R.string.backup_page_restore_failed, e.message ?: ""),
-                        type = ToastType.Error
-                    )
                 }
+                toaster.show(context.getString(R.string.backup_page_backup_success), type = ToastType.Success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toaster.show("导出失败，请检查存储空间和写入权限后重试", type = ToastType.Error)
+            } finally {
                 isExporting = false
             }
         }
     }
 
-    // 创建文件选择的launcher
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let { sourceUri ->
-            scope.launch {
-                isRestoring = true
-                runCatching {
-                    when (importType) {
-                        "local" -> {
-                            // 本地备份导入：处理zip文件
-                            val tempFile =
-                                File(context.cacheDir, "temp_restore_${System.currentTimeMillis()}.zip")
-
-                            context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                FileOutputStream(tempFile).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
+        if (uri == null || isRestoring || isExporting) return@rememberLauncherForActivityResult
+        val type = importType
+        isRestoring = true
+        scope.launch {
+            try {
+                if (type == "deepseek") {
+                    deepSeekImportResult = vm.restoreFromDeepSeek(uri)
+                } else {
+                    var chatbox: ChatboxRestoreResult? = null
+                    operitImportResult = withContext(Dispatchers.IO) {
+                        val file = File.createTempFile("restore_", if (type == "operit") ".json" else ".zip", context.cacheDir)
+                        try {
+                            checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                                file.outputStream().use { output ->
+                                    if (type == "operit") OperitImporter.copyArchive(input, output)
+                                    else input.copyBackupTo(output, file.transferBudget())
                                 }
                             }
-
-                            // 从临时文件恢复
-                            vm.restoreFromLocalFile(tempFile)
-
-                            // 清理临时文件
-                            tempFile.delete()
-                        }
-
-                        "chatbox" -> {
-                            // Chatbox Backup v2：处理 ZIP 文件
-                            val tempFile =
-                                File(context.cacheDir, "temp_chatbox_${System.currentTimeMillis()}.zip")
-
-                            try {
-                                context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                    FileOutputStream(tempFile).use { outputStream ->
-                                        inputStream.copyTo(outputStream)
-                                    }
-                                }
-
-                                vm.restoreFromChatBox(tempFile)
-                            } finally {
-                                tempFile.delete()
+                            when (type) {
+                                "local" -> vm.restoreFromLocalFile(file)
+                                "chatbox" -> chatbox = vm.restoreFromChatBox(file)
+                                "cherry" -> vm.restoreFromCherryStudio(file)
+                                "operit" -> return@withContext vm.restoreFromOperit(file)
+                                else -> error("Unknown import format")
                             }
-                        }
-
-                        "deepseek" -> {
-                            deepSeekImportResult = vm.restoreFromDeepSeek(sourceUri)
-                        }
-
-                        "operit" -> {
-                            operitImportResult = withContext(Dispatchers.IO) {
-                                val tempFile = File.createTempFile("temp_operit_", ".json", context.cacheDir)
-                                try {
-                                    context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                        FileOutputStream(tempFile).use { outputStream ->
-                                            OperitImporter.copyArchive(inputStream, outputStream)
-                                        }
-                                    } ?: error("无法读取 Operit 聊天文件")
-                                    vm.restoreFromOperit(tempFile)
-                                } finally {
-                                    tempFile.delete()
-                                }
-                            }
-                        }
-
-                        "cherry" -> {
-                            // Cherry Studio导入：处理zip文件
-                            val tempFile =
-                                File(context.cacheDir, "temp_cherry_${System.currentTimeMillis()}.zip")
-
-                            context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                                FileOutputStream(tempFile).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
-                                }
-                            }
-
-                            // 从Cherry Studio备份恢复
-                            vm.restoreFromCherryStudio(tempFile)
-
-                            // 清理临时文件
-                            tempFile.delete()
+                            null
+                        } finally {
+                            file.delete()
                         }
                     }
-
-                    if (importType != "deepseek" && importType != "operit") {
-                        toaster.show(
-                            context.getString(R.string.backup_page_restore_success),
-                            type = ToastType.Success
-                        )
-                        onShowRestartDialog()
+                    chatboxResult = chatbox
+                    if (type == "local" || type == "cherry") {
+                        toaster.show(context.getString(R.string.backup_page_restore_success), type = ToastType.Success)
+                        if (type == "local") onShowRestartDialog()
                     }
-                }.onFailure { e ->
-                    e.printStackTrace()
-                    toaster.show(
-                        context.getString(R.string.backup_page_restore_failed, e.message ?: ""),
-                        type = ToastType.Error
-                    )
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Parser exceptions can contain excerpts from a private conversation or API keys.
+                val detail = when (e) {
+                    is java.io.IOException -> "无法读取文件，请检查权限、文件完整性和存储空间"
+                    is SecurityException -> "无法访问该文件，请重新选择"
+                    else -> "请检查导入类型、文件大小、重复数据和服务商冲突。已导入的会话会在重试时跳过"
+                }
+                toaster.show(context.getString(R.string.backup_page_restore_failed, detail), type = ToastType.Error)
+            } finally {
                 isRestoring = false
             }
         }
@@ -224,7 +173,7 @@ fun ImportExportTab(
                 }
             }
             item(
-                onClick = if (!isExporting) {
+                onClick = if (!isExporting && !isRestoring) {
                     {
                         val timestamp = LocalDateTime.now()
                             .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
@@ -245,7 +194,7 @@ fun ImportExportTab(
             )
 
             item(
-                onClick = if (!isRestoring) {
+                onClick = if (!isRestoring && !isExporting) {
                     {
                         showImportConfirmDialog = true
                     }
@@ -270,7 +219,7 @@ fun ImportExportTab(
             title = { Text(stringResource(R.string.backup_page_import_from_other_app)) },
         ) {
             item(
-                onClick = if (!isRestoring) {
+                onClick = if (!isRestoring && !isExporting) {
                     {
                         importType = "deepseek"
                         openDocumentLauncher.launch(arrayOf("application/zip"))
@@ -286,7 +235,7 @@ fun ImportExportTab(
             )
 
             item(
-                onClick = if (!isRestoring) {
+                onClick = if (!isRestoring && !isExporting) {
                     {
                         importType = "operit"
                         openDocumentLauncher.launch(arrayOf("application/json", "text/json", "text/plain", "application/octet-stream"))
@@ -300,7 +249,7 @@ fun ImportExportTab(
             )
 
             item(
-                onClick = if (!isRestoring) {
+                onClick = if (!isRestoring && !isExporting) {
                     {
                         importType = "chatbox"
                         openDocumentLauncher.launch(arrayOf("application/zip"))
@@ -314,7 +263,7 @@ fun ImportExportTab(
             )
 
             item(
-                onClick = if (!isRestoring) {
+                onClick = if (!isRestoring && !isExporting) {
                     {
                         importType = "cherry"
                         openDocumentLauncher.launch(arrayOf("application/zip"))
@@ -367,6 +316,25 @@ fun ImportExportTab(
                 TextButton(onClick = { operitImportResult = null }) {
                     Text(stringResource(R.string.confirm))
                 }
+            },
+        )
+    }
+
+    chatboxResult?.let { result ->
+        AlertDialog(
+            onDismissRequest = { chatboxResult = null },
+            title = { Text("Chatbox 导入结果") },
+            text = {
+                Text(
+                    "已导入 ${result.importedConversations} 个会话、${result.importedProviders} 个服务商。" +
+                        "跳过 ${result.skippedExistingConversations} 个已有会话、${result.skippedSessions} 个无效会话、" +
+                        "${result.skippedImageParts} 张图片、${result.skippedEmptyMessages} 条空消息和 " +
+                        "${result.skippedForkMessages} 条分支消息。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { chatboxResult = null }) { Text(stringResource(R.string.confirm)) }
             },
         )
     }

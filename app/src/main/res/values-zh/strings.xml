@@ -1944,4 +1944,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_recompress">重新压缩</string>
   <string name="chat_page_compress_use_latest">此检查点已被更新的摘要纳入。请重新压缩最新的检查点。</string>
   <string name="chat_page_compress_invalid_summary">模型未返回完整的结构化摘要。原有消息和摘要已保留，请重试。</string>
+  <string name="setting_display_page_follow_reply">发送后跟随回复</string>
+  <string name="setting_display_page_follow_reply_desc">关闭时置顶我的消息。上翻可暂停跟随。</string>
+  <string name="chat_page_export_image_too_long">图片过长，请减少选择的消息或分批导出。</string>
 </resources>

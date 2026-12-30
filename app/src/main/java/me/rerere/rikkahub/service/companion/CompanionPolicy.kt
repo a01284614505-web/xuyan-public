@@ -39,6 +39,12 @@ internal data class CompanionOptions(
 ) {
     val active get() = enabled && !paused && (follow || explore) &&
         (!eventDriven || (dedicatedConversationId != null && dedicatedAssistantId != null))
+
+    // A suspended planner or bubble delay may straddle quiet hours, travel or a clock rollback.
+    fun windowOpen(startedAt: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean =
+        active && now >= startedAt && start in 0..23 && end in 0..23 &&
+            BackgroundPolicy.nextAllowed(now, zone.id, start, end, longArrayOf(), 1) == now
+
     fun due(now: Long, lastCheck: Long, activity: Long, attempts: List<Long>): Long =
         BackgroundPolicy.nextAllowed(
             maxOf(now, lastCheck + interval * 60000L, activity + idle * 60000L),

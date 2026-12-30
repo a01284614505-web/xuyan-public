@@ -338,6 +338,20 @@ private fun ProviderConfigureOpenAI(
             },
             enabled = !provider.builtIn,
         )
+        textFieldItem(
+            label = R.string.provider_image_generations_path,
+            value = provider.imageGenerationsPath,
+            onValueChange = { onEdit(provider.copy(imageGenerationsPath = it.trim())) },
+            isError = !me.rerere.ai.provider.isOpenAiEndpointPath(provider.imageGenerationsPath),
+            enabled = !provider.builtIn,
+        )
+        textFieldItem(
+            label = R.string.provider_image_edits_path,
+            value = provider.imageEditsPath,
+            onValueChange = { onEdit(provider.copy(imageEditsPath = it.trim())) },
+            isError = !me.rerere.ai.provider.isOpenAiEndpointPath(provider.imageEditsPath),
+            enabled = !provider.builtIn,
+        )
     }
 
     CardGroup {

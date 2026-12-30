@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_image_generations_path">生圖介面路徑</string>
+    <string name="provider_image_edits_path">圖片編輯介面路徑</string>
+    <string name="provider_image_size_supported">傳送圖片尺寸參數</string>
+    <string name="provider_image_edit_via_generations">使用生圖介面的參考圖編輯</string>
+</resources>

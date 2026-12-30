@@ -273,7 +273,8 @@ internal object ProactiveScheduler {
         val now = System.currentTimeMillis()
         val old = ledger.value
         val times = old.contacts.map { it.time }.filter { now - it < 86400000 }
-        val due = config.due(now, old.checked, lastInput, times)
+        val activity = lastInput
+        val due = config.due(now, old.checked, activity, times)
         if (due > now) {
             if (old.planned != due) updateLedger { it.copy(planned = due) }
             return record("等待条件", "尚未达到空闲、间隔、免打扰或联系频率条件")
@@ -296,13 +297,14 @@ internal object ProactiveScheduler {
         val id = c.id.toString()
         val settings = koin.get<SettingsStore>().awaitLoaded()
         val planner = ProactivePlanner(c, settings, config, index)
-        val activity = lastInput
-        fun authorized() = config == options.value && config.active && activity == lastInput &&
+        fun authorized() = config == options.value && config.windowOpen(now, System.currentTimeMillis()) &&
+            activity == lastInput &&
             settings == koin.get<SettingsStore>().settingsFlow.value && !chat.companionBusy()
         currentCoroutineContext().ensureActive()
         if (!authorized()) return
         updateLedger(durable = true) { it.copy(checked = now, lastTarget = id, planned = config.due(now, now, activity, times)) }
         record("正在分析")
+        if (!authorized()) return record("已取消")
         val plan = planner.decide(activity, old.contacts.filter { it.id == id })
         if (!authorized() || !planner.valid()) return record("已取消")
         val topic = plan.topic.trim().take(100)
@@ -321,11 +323,7 @@ internal object ProactiveScheduler {
         if (!authorized() || !planner.valid() || priorTasks() ||
             config.due(sentAt, old.checked, activity, times) > sentAt
         ) return record("已取消")
-        // Reserve before the first durable append. A killed process never replays this turn.
-        val contacts = old.contacts.filter { sentAt - it.time < 86400000 } +
-            Contact(id, sentAt, checkNotNull(c.userKey()), topic)
-        updateLedger(durable = true) { it.copy(contacts = contacts, planned = config.due(sentAt, now, activity, times + sentAt)) }
-        record("正在发送", topic)
+        val reservation = Contact(id, sentAt, checkNotNull(c.userKey()), topic)
         val batch = Uuid.random()
         var expected: Conversation = c
         for ((i, text) in messages.withIndex()) {
@@ -338,9 +336,30 @@ internal object ProactiveScheduler {
                 id = if (i == 0) batch else Uuid.random(),
                 sequenceId = batch.takeIf { messages.size > 1 },
             )
-            expected = chat.appendCompanion(expected, message) {
-                val current = System.currentTimeMillis()
-                job.isActive && authorized() && config.due(current, old.checked, activity, times) <= current
+            expected = appendWithReservation(
+                first = i == 0,
+                reserve = {
+                    updateLedger(durable = true) { current ->
+                        current.copy(
+                            contacts = current.contacts.filter { sentAt - it.time < 86400000 } + reservation,
+                            planned = config.due(sentAt, now, activity, times + sentAt),
+                        )
+                    }
+                    record("正在发送", topic)
+                },
+                release = {
+                    updateLedger(durable = true) { current ->
+                        current.copy(
+                            contacts = current.contacts.filterNot { it === reservation },
+                            planned = if (config == options.value) config.due(now, now, activity, times) else current.planned,
+                        )
+                    }
+                },
+            ) {
+                chat.appendCompanion(expected, message) {
+                    val current = System.currentTimeMillis()
+                    job.isActive && authorized() && config.due(current, old.checked, activity, times) <= current
+                }
             } ?: return record("已取消", "会话发生变化")
         }
         record("已完成", topic)
@@ -390,7 +409,9 @@ internal object ProactiveScheduler {
         if (!assistant.enableMemory || !assistant.enableRecentChatsReference) {
             return invalidateDedicated("专属助手未授权跨会话记忆")
         }
-        val due = config.eventDue(now, state.eventChecked, lastInput, lastTargetInput)
+        val activity = lastInput
+        val targetActivity = lastTargetInput
+        val due = config.eventDue(now, state.eventChecked, activity, targetActivity)
         if (due > now) {
             if (state.planned != due) updateLedger { it.copy(planned = due) }
             return record("等待条件", "等待空闲、事件冷却或免打扰结束")
@@ -400,9 +421,7 @@ internal object ProactiveScheduler {
         }
         val events = pending.take(3)
         val planner = ProactivePlanner(c, settings, config, DigestIndex(context), events)
-        val activity = lastInput
-        val targetActivity = lastTargetInput
-        fun authorized() = config == options.value && config.active &&
+        fun authorized() = config == options.value && config.windowOpen(now, System.currentTimeMillis()) &&
             config.eventActivityStillValid(activity, lastInput, targetActivity, lastTargetInput) &&
             planner.settingsStillValid(koin.get<SettingsStore>().settingsFlow.value) && !chat.companionBusy(targetId)
         currentCoroutineContext().ensureActive()
@@ -425,6 +444,7 @@ internal object ProactiveScheduler {
         }
         if (!reserved) return record("已取消", "事件队列已变化")
         record("正在分析", "合并 ${events.size} 个新事件")
+        if (!authorized()) return record("已取消")
         val plan = planner.decide(activity, state.contacts.filter { it.id == c.id.toString() })
         if (!authorized() || !planner.valid()) return record("已取消", "会话、来源或授权变化")
         if (!plan.speak) return record("模型决定沉默", plan.reason)
@@ -440,11 +460,7 @@ internal object ProactiveScheduler {
             config.eventDue(sentAt, state.eventChecked, activity, targetActivity) > sentAt
         ) return record("已取消", "会话、授权或免打扰条件发生变化")
         val topic = plan.topic.trim().take(100)
-        updateLedger(durable = true) {
-            it.copy(contacts = it.contacts.filter { contact -> sentAt - contact.time < EVENT_TTL } +
-                Contact(c.id.toString(), sentAt, events.first().id, topic))
-        }
-        record("正在发送", topic)
+        val reservation = Contact(c.id.toString(), sentAt, events.first().id, topic)
         val batch = Uuid.random()
         var expected: Conversation = c
         for ((i, text) in messages.withIndex()) {
@@ -456,9 +472,28 @@ internal object ProactiveScheduler {
                 proactive = true, id = if (i == 0) batch else Uuid.random(),
                 sequenceId = batch.takeIf { messages.size > 1 },
             )
-            expected = chat.appendCompanion(expected, message) {
-                val current = System.currentTimeMillis()
-                job.isActive && authorized() && config.eventDue(current, state.eventChecked, activity, targetActivity) <= current
+            expected = appendWithReservation(
+                first = i == 0,
+                reserve = {
+                    updateLedger(durable = true) { current ->
+                        current.copy(
+                            contacts = current.contacts.filter { sentAt - it.time < EVENT_TTL } + reservation,
+                        )
+                    }
+                    record("正在发送", topic)
+                },
+                release = {
+                    updateLedger(durable = true) { current ->
+                        current.copy(
+                            contacts = current.contacts.filterNot { it === reservation },
+                        )
+                    }
+                },
+            ) {
+                chat.appendCompanion(expected, message) {
+                    val current = System.currentTimeMillis()
+                    job.isActive && authorized() && config.eventDue(current, state.eventChecked, activity, targetActivity) <= current
+                }
             } ?: return record("已取消", "会话发生变化")
         }
         record("已完成", topic)

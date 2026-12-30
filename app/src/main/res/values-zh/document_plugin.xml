@@ -1,0 +1,35 @@
+<resources>
+    <string name="doc_title">本地文档转码 · v1</string>
+    <string name="doc_info">选择本地 PDF、DOCX、MD 或 TXT（最多 2 MiB）。默认本地提取。可选的 PDF OCR 仅在单独确认后发送页面图片。</string>
+    <string name="doc_install">安装并启用</string>
+    <string name="doc_enable">启用</string>
+    <string name="doc_disable">停用</string>
+    <string name="doc_remove">卸载</string>
+    <string name="doc_package">从文件安装</string>
+    <string name="doc_bad_package">请选择原版 v1 .xuyan-plugin.json 文件。</string>
+    <string name="doc_reading">正在读取文档…</string>
+    <string name="doc_role">从文档导入角色描述</string>
+    <string name="doc_prompt">从文档导入提示词</string>
+    <string name="doc_scan">PDF 无可提取文字。扫描件可在下方选择 OCR（如可用）。</string>
+    <string name="doc_invalid">无法读取。请检查格式、UTF-8 编码和上限（2 MiB，131072 字符）。不支持空白、损坏或加密文件。</string>
+    <string name="doc_preview">编辑提取结果</string>
+    <string name="doc_review">保存前请核对错漏，删除不需要的指令。仅导出文字，不保留图片和原排版。</string>
+    <string name="doc_limit">请输入有效文本，最多 131072 字符。</string>
+    <string name="doc_export">导出副本</string>
+    <string name="doc_done">副本已保存</string>
+    <string name="doc_failed">导出失败，请选择新文件。</string>
+    <string name="doc_add_role">追加到角色描述</string>
+    <string name="doc_add_prompt">追加到提示词</string>
+    <string name="doc_replace">替换草稿</string>
+    <string name="doc_confirm_role">确定替换草稿中的整段角色描述？其他字段保持不变。</string>
+    <string name="doc_confirm_prompt">确定替换草稿中的整段提示词？</string>
+    <string name="doc_draft">提示词草稿（未保存）</string>
+    <string name="doc_local">本地提取会跳过扫描内容。如需识别全部页面，请勾选 OCR。</string>
+    <string name="doc_ocr">OCR 识别全部页面</string>
+    <string name="doc_pages">此 PDF 共 %1$d 页。OCR 仅支持 1–5 页，请先拆分文件。</string>
+    <string name="doc_no_model">没有可用的 OCR 视觉模型。请在设置中启用服务商，并将支持图片输入和文字输出的对话模型设为 OCR 模型。</string>
+    <string name="doc_risk">将逐页发送全部 %1$d 页图片至服务商 %2$s（模型 %3$s），可能扣费或消耗额度。服务商可能处理、留存或披露数据，存在泄露风险。应用开发者无法控制第三方服务的数据处理，也不对该处理负责。如有顾虑，请勿上传敏感文档。取消无法撤回已发送的页面。</string>
+    <string name="doc_ack">我已知晓风险，同意本次发送页面图片进行 OCR 转换。</string>
+    <string name="doc_send">确认发送并转换</string>
+    <string name="doc_ocr_failed">OCR 已停止。请检查 PDF、模型和服务商。每页须能渲染为不超过 2 MiB 的 JPEG 并返回有效文字，合计最多 131072 字符。已发送的页面可能计费。</string>
+</resources>

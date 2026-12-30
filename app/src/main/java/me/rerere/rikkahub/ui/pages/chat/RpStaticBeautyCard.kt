@@ -9,6 +9,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +64,24 @@ private fun releaseBeautyWebView(holder: FrameLayout, view: WebView, rendererGon
 @Composable
 @Suppress("DEPRECATION") // Explicitly deny legacy file-origin capabilities on older Android.
 internal fun RpStaticBeautyCard(encoded: String, modifier: Modifier = Modifier) {
+    var full by remember(encoded) { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth()) {
+        if (!full) RpStaticBeautyBody(encoded, Modifier.fillMaxWidth(), false)
+        TextButton(onClick = { full = true }) { Text("展开静态卡片") }
+    }
+    if (full) Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(0.95f), shape = MaterialTheme.shapes.large) {
+            Column(Modifier.fillMaxSize().padding(8.dp)) {
+                TextButton(onClick = { full = false }) { Text("关闭展开预览") }
+                RpStaticBeautyBody(encoded, Modifier.fillMaxWidth().weight(1f), true)
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("DEPRECATION")
+private fun RpStaticBeautyBody(encoded: String, modifier: Modifier, full: Boolean) {
     val dark = LocalDarkMode.current
     val colors = MaterialTheme.colorScheme
     val foreground = colors.onSurface.toArgb().cssRgb()
@@ -76,7 +100,7 @@ internal fun RpStaticBeautyCard(encoded: String, modifier: Modifier = Modifier) 
     }
     key(document) {
         AndroidView(
-            modifier = modifier.fillMaxWidth().height(cardHeightDp.dp),
+            modifier = if (full) modifier.fillMaxSize() else modifier.fillMaxWidth().height(cardHeightDp.dp),
             factory = { context ->
                 val holder = FrameLayout(context)
                 fun releaseFailedCreation() {

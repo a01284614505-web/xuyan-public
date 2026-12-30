@@ -15,6 +15,15 @@ import kotlin.uuid.Uuid
 
 // 公共消息抽象, 具体的Provider实现会转换为API接口需要的DTO
 @Serializable
+data class RpPresetMacroPending(
+    val presetKey: String,
+    val anchorLineage: String,
+    val anchorLength: Int,
+    val baselineDigest: String,
+    val seed: Int,
+)
+
+@Serializable
 data class UIMessage(
     val id: Uuid = Uuid.random(),
     val role: MessageRole,
@@ -50,6 +59,16 @@ data class UIMessage(
     // Local selected-floor MVU transport blocks, recorded only after successful completion.
     // This metadata is never a provider message part and follows regenerated/forked versions.
     val rpMvuUpdates: List<String> = emptyList(),
+    // Locally authorised floor override; not serialized into the model message.
+    val rpMvuInteractiveState: kotlinx.serialization.json.JsonObject? = null,
+    // Number of model blocks already included in the local override at its commit.
+    val rpMvuInteractiveAfterBlocks: Int? = null,
+    // New model blocks stay inert until a trusted advanced MVU event is durably resolved.
+    val rpMvuPendingFrom: Int? = null,
+    // Only an explicitly rerolled RP candidate overrides the legacy history-derived seed.
+    val rpMacroSeed: Int? = null,
+    // Uncommitted native preset variables, only restored on explicit tool approval resume.
+    val rpPresetMacroPending: RpPresetMacroPending? = null,
     // Measured from the request start, never inferred from token counts or encrypted reasoning.
     val requestDurationMs: Long? = null,
     val firstTextLatencyMs: Long? = null,
@@ -59,6 +78,12 @@ data class UIMessage(
     val visibleTextCharacters: Int? = null,
     // Saved provenance, never a request option. Persistent single-run opaque state is not replayable.
     val isPersistentReasoningRun: Boolean = false,
+    // Local RP summary invalidation. Keep the old summary visible, but never send it or
+    // let it truncate the selected history. Older saved messages default to valid.
+    val contextCheckpointStale: Boolean = false,
+    // Local delivery intent for a user message accepted during an in-progress turn.
+    // Preserve long-send (send-only) across approval/process restoration; no provider part.
+    val duplexSendOnly: Boolean = false,
 ) {
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.joinToString(separator = "\n") { part ->
@@ -116,7 +141,13 @@ data class UIMessage(
     fun lastRequestUsage(): TokenUsage? = lastUsage ?: usage
 
     /** 最后一次请求结束时的上下文占用（prompt + completion） */
-    fun contextTokens(): Int? = lastRequestUsage()?.let { it.promptTokens + it.completionTokens }
+    fun contextTokens(): Int? {
+        if (lastUsage == null && (stepCount ?: 1) > 1) return null
+        val measured = lastRequestUsage() ?: return null
+        if (measured.promptTokens < 0 || measured.completionTokens < 0) return null
+        return (measured.promptTokens.toLong() + measured.completionTokens)
+            .takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+    }
 
     /**
      * 用快照还原出一个只用于展示名称和图标的 [Model]
@@ -212,10 +243,15 @@ private const val CONTEXT_KEEP_RATIO = 0.5f
  *
  * @param limit 触发截断的消息条数上限, 小于等于 0 表示不限制
  */
+fun List<UIMessage>.withoutStaleContextCheckpoints(): List<UIMessage> =
+    if (none { it.isContextCheckpoint && it.contextCheckpointStale }) this
+    else filterNot { it.isContextCheckpoint && it.contextCheckpointStale }
+
 fun List<UIMessage>.limitContext(limit: Int): List<UIMessage> {
-    val checkpointIndex = indexOfLast { it.isContextCheckpoint }
-    if (checkpointIndex < 0) return limitMessageCount(limit)
-    return listOf(this[checkpointIndex]) + subList(checkpointIndex + 1, size).limitMessageCount(limit)
+    val history = withoutStaleContextCheckpoints()
+    val checkpointIndex = history.indexOfLast { it.isContextCheckpoint }
+    if (checkpointIndex < 0) return history.limitMessageCount(limit)
+    return listOf(history[checkpointIndex]) + history.subList(checkpointIndex + 1, history.size).limitMessageCount(limit)
 }
 
 /**

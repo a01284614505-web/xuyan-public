@@ -29,6 +29,8 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -51,9 +53,13 @@ class BackupManager(
             ZipOutputStream(FileOutputStream(archive)).use { zip ->
                 zip.putNextEntry(ZipEntry("settings.json"))
                 val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())
-                zip.write(settingsJson.toByteArray(Charsets.UTF_8))
+                val bytes = settingsJson.toByteArray(Charsets.UTF_8)
+                require(bytes.size <= MAX_SETTINGS_BYTES) { "Backup settings exceed 16 MiB" }
+                zip.write(bytes)
                 zip.closeEntry()
+                var entryCount = 1
                 if (includeDatabase) {
+                    entryCount++
                     val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)
                     createDatabaseSnapshot(snapshot)
                     addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
@@ -76,6 +82,7 @@ class BackupManager(
                             }
                             val relative = file.relativeTo(directory).invariantSeparatorsPath
                             PendingRestore.resolveInside(directory, relative)
+                            require(++entryCount <= MAX_BACKUP_ENTRIES) { "Too many backup entries" }
                             addFile(zip, file, "$folder/$relative")
                         }
                     }
@@ -99,9 +106,10 @@ class BackupManager(
                     val payload = File(staging, "payload")
                     val stagedDatabase = File(payload, "database/${SQLiteConfiguration.DATABASE_NAME}")
                     val stagedWal = File(stagedDatabase.path + "-wal")
-                    val seen = mutableSetOf<String>()
+                    var remaining = staging.transferBudget()
                     var restoredEntries = 0
                     ZipFile(archive).use { zip ->
+                        zip.validateBackupEntries()
                         for (entry in zip.entries()) {
                             currentCoroutineContext().ensureActive()
                             if (entry.isDirectory) continue
@@ -116,13 +124,19 @@ class BackupManager(
                                     null
                                 }
                             } ?: continue
-                            require(seen.add(entry.name)) { "Duplicate backup entry: ${entry.name}" }
+                            val limit = if (entry.name == "settings.json") minOf(remaining, MAX_SETTINGS_BYTES) else remaining
+                            require(entry.size in 0..limit) { "Backup entry exceeds size or storage limit" }
                             check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs()) {
                                 "Cannot create backup staging directory"
                             }
                             zip.getInputStream(entry).use { input ->
                                 FileOutputStream(target).use { output ->
-                                    input.copyTo(output)
+                                    val checked = CheckedInputStream(input, CRC32())
+                                    val size = checked.copyBackupTo(output, entry.size)
+                                    remaining -= size
+                                    require(size == entry.size && checked.checksum.value == entry.crc) {
+                                        "Damaged backup entry: ${entry.name}"
+                                    }
                                     output.fd.sync()
                                 }
                             }
@@ -145,9 +159,15 @@ class BackupManager(
 
                     val settingsFile = File(staging, "settings.json")
                     if (settingsFile.exists()) {
-                        val migrated = SettingsJsonMigrator.migrate(settingsFile.readText())
+                        val migrated = SettingsJsonMigrator.migrate(settingsFile.readBytes().decodeToString(throwOnInvalidSequence = true))
+                        // init is transient. An empty or unrelated object otherwise decodes as fresh defaults.
+                        val fields = json.parseToJsonElement(migrated).jsonObject
+                        validateSettingsEnvelope(fields)
                         val settings = json.decodeFromString<Settings>(migrated)
-                        require(!settings.init) { "Backup contains uninitialized settings" }
+                        require(settings.providers.distinctBy { it.id }.size == settings.providers.size &&
+                            settings.assistants.distinctBy { it.id }.size == settings.assistants.size) {
+                            "Duplicate provider or assistant ID in backup"
+                        }
                         // Persist the migrated value once, including generated IDs, for restart/retry consistency.
                         PendingRestore.writeDurably(
                             settingsFile,
@@ -192,9 +212,9 @@ class BackupManager(
         return true
     }
 
-    private fun addFile(zip: ZipOutputStream, file: File, name: String) {
+    private suspend fun addFile(zip: ZipOutputStream, file: File, name: String) {
         zip.putNextEntry(ZipEntry(name))
-        file.inputStream().use { it.copyTo(zip) }
+        file.inputStream().use { it.copyBackupTo(zip, Long.MAX_VALUE) }
         zip.closeEntry()
     }
 

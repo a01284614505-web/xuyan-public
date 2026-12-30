@@ -1,0 +1,1 @@
+{"schema":1,"id":"xuyan.document","version":1,"capability":"document.convert","input":["pdf","docx","md","txt"],"output":["text","md","txt","docx"],"permissions":["read-selected","create-selected"]}

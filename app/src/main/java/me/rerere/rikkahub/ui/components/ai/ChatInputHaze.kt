@@ -27,8 +27,8 @@ import me.rerere.rikkahub.ui.theme.ReadingTheme
 
 /** Older devices do not create the capture layer at all. */
 @Composable
-internal fun Modifier.chatHazeSource(state: HazeState): Modifier =
-    if (Build.VERSION.SDK_INT < MIN_BLUR_SDK) this else hazeSource(state = state)
+internal fun Modifier.chatHazeSource(state: HazeState, zIndex: Float = 1f): Modifier =
+    if (Build.VERSION.SDK_INT < MIN_BLUR_SDK) this else hazeSource(state = state, zIndex = zIndex)
 
 /**
  * 输入框容器的背景效果（模糊或玻璃），未开启时原样返回。

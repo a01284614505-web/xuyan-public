@@ -145,7 +145,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     }
     // ask_user 是交互式问答流程, 不走注册式渲染框架
     if (tool.toolName == ASK_USER_TOOL_NAME) {
-        AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer)
+        AskUserToolStep(tool = tool, loading = loading, onToolAnswer = onToolAnswer, onToolApproval = onToolApproval)
         return
     }
 
@@ -346,8 +346,10 @@ private fun ChainOfThoughtScope.AskUserToolStep(
     tool: UIMessagePart.Tool,
     loading: Boolean,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)?,
+    onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)?,
 ) {
     val isPending = tool.isPending
+    var submitted by remember(tool.toolCallId, isPending) { mutableStateOf(false) }
     val isAnswered = tool.approvalState is ToolApprovalState.Answered
     val arguments = tool.inputAsJson()
 
@@ -479,6 +481,20 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                     }
                 }
 
+                (tool.approvalState as? ToolApprovalState.Denied)?.let {
+                    Text(it.reason, style = MaterialTheme.typography.bodySmall)
+                }
+                if (isPending && onToolApproval != null) {
+                    TextButton(
+                        enabled = !submitted,
+                        onClick = {
+                            if (!submitted) {
+                                submitted = true
+                                onToolApproval(tool.toolCallId, false, "User cancelled the question")
+                            }
+                        },
+                    ) { Text(stringResource(R.string.cancel)) }
+                }
                 // Submit button
                 if (isPending && onToolAnswer != null) {
                     FilledTonalButton(
@@ -497,9 +513,12 @@ private fun ChainOfThoughtScope.AskUserToolStep(
                                     }
                                 })
                             }
-                            onToolAnswer(tool.toolCallId, answerPayload.toString())
+                            if (!submitted) {
+                                submitted = true
+                                onToolAnswer(tool.toolCallId, answerPayload.toString())
+                            }
                         },
-                        enabled = questions.all { q ->
+                        enabled = !submitted && questions.isNotEmpty() && questions.all { q ->
                             when (q.selectionType) {
                                 "multi" -> !multiAnswers[q.id].isNullOrEmpty() || !answers[q.id].isNullOrBlank()
                                 else -> !answers[q.id].isNullOrBlank()

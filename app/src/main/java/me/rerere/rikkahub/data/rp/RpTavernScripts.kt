@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.rp
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import me.rerere.rikkahub.data.rp.tavern.TavernExtensionImporter
 import java.util.UUID
 
 /** A local identity is distinct from the source ID. Every import starts disabled. */
@@ -185,6 +186,7 @@ object RpTavernImporter {
         val safeData = RpImporter.redact(data) as JsonObject
         if (safeData != data) warnings += "$name：已移除可能含凭据的数据字段"
         val export = obj["export_with"] as? JsonObject
+        warnings += TavernExtensionImporter.reviewHelper(content).map { "$name：$it" }
         val blocked = blockedReasons(content)
         if (blocked.isNotEmpty()) warnings += "$name：${blocked.joinToString("；")}"
         return RpTavernScript(
@@ -199,7 +201,7 @@ object RpTavernImporter {
 
     /** Recognize obviously external module loaders; runtime independently rejects unapproved APIs. */
     fun blockedReasons(content: String): List<String> =
-        if (Regex("""(?im)\b(?:import|from)\s*(?:\(\s*)?['"](?:https?:|//|data:|blob:)""").containsMatchIn(content))
+        if (Regex("""(?im)\b(?:import|from)\s*(?:\(\s*)?['"](?:https?:|//|data:|blob:)""").containsMatchIn(TavernSchemaSource.localize(content)))
             listOf("远程模块不自动下载或执行，请使用自包含脚本") else emptyList()
 
     private fun boundedName(value: String?, fallback: String): String {

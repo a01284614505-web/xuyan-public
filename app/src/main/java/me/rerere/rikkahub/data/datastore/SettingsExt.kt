@@ -91,6 +91,19 @@ fun Model.findProvider(providers: List<ProviderSetting>, checkOverwrite: Boolean
     return provider
 }
 
+/** Dispatch must not pick the first of two owners or revive a disabled provider via a model override. */
+internal fun Model.requireChatProvider(providers: List<ProviderSetting>): ProviderSetting {
+    val owner = providers.singleOrNull { provider -> provider.models.any { it.id == id } }
+        ?: error("找不到唯一的模型服务商，请重新选择模型")
+    val stored = owner.models.singleOrNull { it.id == id }
+    // Search tools can be overridden per conversation. The endpoint and request headers cannot.
+    check(owner.enabled && stored != null && modelId.isNotBlank() && stored.modelId == modelId &&
+        stored.providerOverwrite == providerOverwrite && stored.customHeaders == customHeaders) {
+        "模型或服务商已停用、变更或重复，请重新选择模型"
+    }
+    return findProvider(providers)?.takeIf { it.enabled } ?: error("服务商不可用")
+}
+
 /** 模型所属的提供商，即模型列表里包含它的那个。 */
 private fun Model.findModelProviderFromList(providers: List<ProviderSetting>): ProviderSetting? {
     providers.forEach { setting ->

@@ -175,7 +175,8 @@ fun MarkdownBlock(
                 )
             },
             image = { image, _ ->
-                ZoomableAsyncImage(
+                if (LocalRpReadableMarkup.current) RpSafeImage(image.url, image.alt)
+                else ZoomableAsyncImage(
                     model = rememberWorkspaceImageUrl(image.url),
                     contentDescription = image.alt,
                     modifier = Modifier
@@ -207,14 +208,28 @@ fun MarkdownBlock(
         )
     }
 
-    MaterialMarkdown(
-        content = content,
-        modifier = modifier.padding(horizontal = 4.dp),
-        style = style,
-        theme = theme,
-        components = components,
-        streaming = streaming,
-    )
+    val rpReadable = LocalRpReadableMarkup.current
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    val leaf: @Composable (String, Modifier) -> Unit = { value, itemModifier ->
+        MaterialMarkdownLeaf(
+            content = value,
+            modifier = itemModifier,
+            style = style,
+            theme = theme,
+            components = components,
+            streaming = streaming,
+            onLinkClick = if (rpReadable) { url ->
+                val uri = runCatching { java.net.URI(url) }.getOrNull()
+                if (uri != null && uri.host != null &&
+                    uri.scheme?.lowercase() in setOf("http", "https") && !isFootnoteAnchor(url))
+                    runCatching { uriHandler.openUri(url) }
+            } else null,
+        )
+    }
+    // One footnote scope for the entire displayed message, not each RP fragment.
+    MarkdownExtensionsHost(content, modifier.padding(horizontal = 4.dp), streaming) { value, itemModifier ->
+        MarkdownRpExtensionLeaf(value, itemModifier, streaming, leaf)
+    }
 }
 
 /**

@@ -144,6 +144,7 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
 
         // 提供商
         json(PROVIDERS, Settings::providers) { copy(providers = it) },
+        json(RETAINED_LEGACY_PROVIDER_IDS, Settings::retainedLegacyProviderIds) { copy(retainedLegacyProviderIds = it) },
 
         // 助手
         uuid(SELECT_ASSISTANT, Settings::assistantId) { copy(assistantId = it) },

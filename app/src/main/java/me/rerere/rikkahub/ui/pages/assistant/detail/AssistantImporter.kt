@@ -2,7 +2,6 @@ package me.rerere.rikkahub.ui.pages.assistant.detail
 
 import android.content.Context
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -28,11 +27,15 @@ import androidx.compose.ui.res.stringResource
 import me.rerere.ui.toast.ToastType
 import me.rerere.ui.toast.ToasterState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import me.rerere.rikkahub.data.rp.RpCardImporter
+import me.rerere.rikkahub.data.rp.RpImportPreflight
 import me.rerere.rikkahub.data.rp.withCard
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -42,7 +45,6 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.context.LocalToaster
-import me.rerere.rikkahub.utils.ImageUtils
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 import me.rerere.rikkahub.R
 import org.koin.compose.koinInject
@@ -87,8 +89,8 @@ private fun SillyTavernImporter(
                             filesManager = filesManager,
                         )
                     }.onFailure { exception ->
-                        exception.printStackTrace()
-                        toaster.show(exception.message ?: context.getString(R.string.assistant_importer_import_failed))
+                        if (exception is CancellationException) throw exception
+                        toaster.show(exception.message?.take(1200) ?: context.getString(R.string.assistant_importer_import_failed))
                     }
                 } finally {
                     isLoading = false
@@ -113,8 +115,8 @@ private fun SillyTavernImporter(
                             filesManager = filesManager,
                         )
                     }.onFailure { exception ->
-                        exception.printStackTrace()
-                        toaster.show(exception.message ?: context.getString(R.string.assistant_importer_import_failed))
+                        if (exception is CancellationException) throw exception
+                        toaster.show(exception.message?.take(1200) ?: context.getString(R.string.assistant_importer_import_failed))
                     }
                 } finally {
                     isLoading = false
@@ -128,7 +130,7 @@ private fun SillyTavernImporter(
     ) {
         OutlinedButton(
             onClick = {
-                pngPickerLauncher.launch(arrayOf("image/png"))
+                pngPickerLauncher.launch(arrayOf("*/*"))
             },
             enabled = !isLoading
         ) {
@@ -138,7 +140,7 @@ private fun SillyTavernImporter(
 
         OutlinedButton(
             onClick = {
-                jsonPickerLauncher.launch(arrayOf("application/json"))
+                jsonPickerLauncher.launch(arrayOf("*/*"))
             },
             enabled = !isLoading
         ) {
@@ -242,18 +244,13 @@ private fun parseAssistantFromJson(
     json: JsonObject,
     background: String?,
 ): Assistant {
+    RpImportPreflight.standaloneCardRoot(json)
     val spec = json["spec"]?.jsonPrimitive?.contentOrNull
         ?: error(context.getString(R.string.assistant_importer_missing_spec_field))
     val parser = TAVERN_PARSERS[spec] ?: error(context.getString(R.string.assistant_importer_unsupported_spec, spec))
     val assistant = parser.parse(context = context, json = json, background = background)
     // Keep the whole card for RP without switching the assistant out of normal chat.
-    val card = try {
-        RpCardImporter.importCard(json.toString().toByteArray())
-    } catch (_: IllegalArgumentException) {
-        return assistant // Keep legacy assistant import working for unsupported RP formats.
-    } catch (_: IllegalStateException) {
-        return assistant
-    }
+    val card = RpCardImporter.importRoot(json)
     return assistant.copy(rp = assistant.rp.withCard(card))
 }
 
@@ -266,37 +263,41 @@ private suspend fun importAssistantFromUri(
     toaster: ToasterState,
     filesManager: FilesManager,
 ) {
+    var backgroundFiles = emptyList<Uri>()
     try {
-        val mime = withContext(Dispatchers.IO) { filesManager.getFileMimeType(uri) }
-        val (jsonString, backgroundStr) = withContext(Dispatchers.IO) {
-            when (mime) {
-                "image/png" -> {
-                    val result = ImageUtils.getTavernCharacterMeta(context, uri)
-                    result.map { base64Data ->
-                        val json = String(Base64.decode(base64Data, Base64.DEFAULT))
-                        val bg = filesManager.createChatFilesByContents(listOf(uri)).first().toString()
-                        json to bg
-                    }.getOrElse { throw it }
-                }
-
-                "application/json" -> {
-                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader()
-                        .use { it?.readText() }
-                        ?: error(context.getString(R.string.assistant_importer_read_json_failed))
-                    json to null
-                }
-
-                else -> error(context.getString(R.string.assistant_importer_unsupported_file_type, mime ?: "unknown"))
+        val assistant = withContext(Dispatchers.IO) {
+            val caller = currentCoroutineContext()
+            var temporaryPng: File? = null
+            try {
+                val document = context.contentResolver.openInputStream(uri)?.use {
+                    RpCardImporter.parseDocument(it, checkCancelled = { caller.ensureActive() }, pngCopy = {
+                        File.createTempFile("rp-card-", ".png", context.cacheDir)
+                            .also { file -> temporaryPng = file }.outputStream().buffered()
+                    })
+                } ?: error(context.getString(R.string.assistant_importer_read_json_failed))
+                val parsed = parseAssistantFromJson(context = context, json = document.root, background = null)
+                caller.ensureActive()
+                if (document.isPng) {
+                    backgroundFiles = filesManager.createChatFilesByContents(listOf(Uri.fromFile(checkNotNull(temporaryPng))))
+                    val background = backgroundFiles.firstOrNull() ?: error("无法保存已验证的角色图片")
+                    caller.ensureActive()
+                    parsed.copy(background = background.toString())
+                } else parsed
+            } finally {
+                temporaryPng?.delete()
             }
         }
-        val json = Json.parseToJsonElement(jsonString).jsonObject
-        val assistant = parseAssistantFromJson(context = context, json = json, background = backgroundStr)
+        currentCoroutineContext().ensureActive()
         onImport(assistant)
+        backgroundFiles = emptyList() // Ownership transferred to the saved assistant.
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (exception: Exception) {
-        exception.printStackTrace()
         toaster.show(
-            message = exception.message ?: context.getString(R.string.assistant_importer_import_failed),
+            message = exception.message?.take(1200) ?: context.getString(R.string.assistant_importer_import_failed),
             type = ToastType.Error
         )
+    } finally {
+        if (backgroundFiles.isNotEmpty()) filesManager.deleteChatFiles(backgroundFiles)
     }
 }

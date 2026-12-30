@@ -20,3 +20,6 @@ Xuyan RP Play is an independently modified derivative of [RikkaHub](https://gith
 204 原样安装包所保留的第三方字体、原生程序、构建工具、上游标识及其他资源归属、完整许可证与对应源获取方式，见 [第三方声明](third_party/README.md) 和 [204 对应源码](third_party/CORRESPONDING-SOURCE-204.md)。本项目独立于 RikkaHub；同一版本中不替换其运行资产或改变已签名 APK。
 
 For the 204 release, full third-party license texts and the pinned corresponding-source links/build recipes are provided in [third-party notices](third_party/README.md) and [corresponding source](third_party/CORRESPONDING-SOURCE-204.md). No runtime asset is modified in this source-only notice update.
+
+
+- 续演 4.0 Beta 1 (207) · 历史测试版（2026-12-29）：对应源码、修改与第三方许可证见 [207 重建说明](third_party/CORRESPONDING-SOURCE-207.md)。不代表上游官方版本或日常稳定发行。

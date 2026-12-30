@@ -19,9 +19,17 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
         if (index != targetNodeIndex) return@mapIndexedNotNull node
         val nextMessages = node.messages.filterNot { it.id == messageId }
         if (nextMessages.isEmpty()) return@mapIndexedNotNull null
-        node.copy(messages = nextMessages, selectIndex = node.selectIndex.coerceAtMost(nextMessages.lastIndex))
+        val selectedId = node.messages.getOrNull(node.selectIndex)?.id
+        val preservedIndex = nextMessages.indexOfFirst { it.id == selectedId }
+        // Deleting a different variant must not switch the selected identity.
+        node.copy(messages = nextMessages, selectIndex = if (preservedIndex >= 0) preservedIndex
+            else node.selectIndex.coerceIn(nextMessages.indices))
     }
-    return copy(messageNodes = updatedNodes)
+    val changed = copy(messageNodes = updatedNodes)
+    val originalNode = messageNodes[targetNodeIndex]
+    if (originalNode.currentMessage.id != messageId) return changed
+    val removedNode = updatedNodes.none { it.id == originalNode.id }
+    return changed.invalidateStoryCheckpointsFrom(targetNodeIndex + if (removedNode) 0 else 1)
 }
 
 /**
@@ -53,11 +61,14 @@ internal fun Conversation.withTranslation(messageId: Uuid, translation: String?)
 }
 
 /** 切换节点选中的分支，调用方负责校验节点和下标 */
-internal fun Conversation.selectBranch(nodeId: Uuid, selectIndex: Int): Conversation = copy(
-    messageNodes = messageNodes.map { node ->
-        if (node.id == nodeId) node.copy(selectIndex = selectIndex) else node
-    }
-)
+internal fun Conversation.selectBranch(nodeId: Uuid, selectIndex: Int, expectedMessageId: Uuid? = null): Conversation {
+    val node = messageNodes.firstOrNull { it.id == nodeId } ?: return this
+    if (selectIndex !in node.messages.indices || selectIndex == node.selectIndex ||
+        (expectedMessageId != null && node.messages[selectIndex].id != expectedMessageId)) return this
+    return copy(messageNodes = messageNodes.map {
+        if (it.id == nodeId) it.copy(selectIndex = selectIndex) else it
+    }).syncRpOpeningSelection().invalidateStoryCheckpointsFrom(messageNodes.indexOf(node) + 1)
+}
 
 internal fun Conversation.withNodeFavorite(nodeId: Uuid, favorite: Boolean): Conversation = copy(
     messageNodes = messageNodes.map { node ->
@@ -65,21 +76,31 @@ internal fun Conversation.withNodeFavorite(nodeId: Uuid, favorite: Boolean): Con
     }
 )
 
-/**
- * 记录用户对工具调用的审批结果。
- * 当前分支里没有这个还在等待审批的工具调用时返回 null，用来忽略重复点击和对已完成或非当前分支工具的过期审批。
- */
-internal fun Conversation.withToolApproval(toolCallId: String, approvalState: ToolApprovalState): Conversation? {
-    if (currentMessages.none { message ->
-            message.getTools().any { it.toolCallId == toolCallId && it.isPending }
-        }) {
-        return null
+internal data class PendingCall(val nodeId: Uuid, val messageId: Uuid, val tool: UIMessagePart.Tool)
+
+internal fun Conversation.pendingCall(callId: String): PendingCall? {
+    if (callId.isBlank()) return null
+    var match: PendingCall? = null
+    for (node in messageNodes) {
+        val message = node.currentMessage
+        for (tool in message.getTools()) {
+            if (!tool.isPending || tool.toolCallId != callId) continue
+            if (match != null || message.getTools().count { it.toolCallId == callId } != 1) return null
+            match = PendingCall(node.id, message.id, tool)
+        }
     }
+    return match
+}
+
+internal fun Conversation.withToolApproval(toolCallId: String, approvalState: ToolApprovalState): Conversation? {
+    val target = pendingCall(toolCallId) ?: return null
     return copy(
         messageNodes = messageNodes.map { node ->
-            node.copy(messages = node.messages.map { message ->
+            if (node.id != target.nodeId) return@map node
+            node.copy(messages = node.messages.mapIndexed { index, message ->
+                if (index != node.selectIndex) return@mapIndexed message
                 message.copy(parts = message.parts.map { part ->
-                    if (part is UIMessagePart.Tool && part.toolCallId == toolCallId) {
+                    if (part is UIMessagePart.Tool && part === target.tool) {
                         part.copy(approvalState = approvalState)
                     } else {
                         part

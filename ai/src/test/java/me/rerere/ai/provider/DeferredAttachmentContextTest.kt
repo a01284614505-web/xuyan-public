@@ -13,6 +13,13 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class DeferredAttachmentContextTest {
+    @Test
+    fun attachmentPrefixPreservesPairs() {
+        assertEquals("a", "a😀b".attachmentPrefix(2))
+        assertEquals("a😀", "a😀b".attachmentPrefix(3))
+        assertEquals("", "😀".attachmentPrefix(0))
+    }
+
     private val idPattern = Regex("att_[a-f0-9]{64}")
     private fun source(file: File, fileName: String = file.name) = UIMessage(
         role = MessageRole.USER, parts = listOf(UIMessagePart.Text("question"),

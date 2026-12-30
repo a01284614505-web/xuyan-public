@@ -34,14 +34,16 @@ internal suspend fun assembleRpRequest(
     config: RpConfig,
     history: List<UIMessage>,
     mvuHistory: List<UIMessage> = history,
+    worldContextTokens: Int? = null,
+    worldTrigger: String = "normal",
 ): RpAssembler.Result =
     withContext(Dispatchers.Default) {
         val ext = config.extensions
         val rules = ext.rules.filter { it.enabled && it.request && !it.choiceTemplate && !it.staticHtml }
         if (!config.enabled || !ext.rulesEnabled || rules.none { it.extendedRequest || it.worldInfo }) {
-            return@withContext RpAssembler.assemble(config, history, mvuHistory)
+            return@withContext RpAssembler.assemble(config, history, mvuHistory, worldContextTokens, worldTrigger)
         }
-        val base = RpAssembler.assemble(config.copy(extensions = ext.copy(rulesEnabled = false)), history, mvuHistory)
+        val base = RpAssembler.assemble(config.copy(extensions = ext.copy(rulesEnabled = false)), history, mvuHistory, worldContextTokens, worldTrigger)
         val depths = history.asReversed().filter {
             !it.isContextCheckpoint && (!it.isSynthetic || it.isRpOpening) &&
                 (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT)
@@ -98,7 +100,9 @@ internal suspend fun assembleRpRequest(
                 else message.copy(parts = message.parts.map { part ->
                     if (part is UIMessagePart.Text) part.copy(text = outputs[cursor++].jsonPrimitive.content) else part
                 })
-            })
+            }, warnings = if (base.worldBudget != null && rules.any { it.worldInfo })
+                base.warnings + "世界书预算按请求正则前的展开内容估算；请核对实际发送预览，最终请求预算独立校验"
+            else base.warnings)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

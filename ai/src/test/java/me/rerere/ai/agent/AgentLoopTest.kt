@@ -1,6 +1,7 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -15,6 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.providers.openai.ChatCompletionsStreamDecoder
+import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
@@ -43,8 +46,9 @@ class AgentLoopTest {
         stream: Boolean = true,
         maxSteps: Int = 256,
         retry: RetryPolicy = RetryPolicy.NONE,
+        target: FakeProvider = provider,
     ) = AgentRequest(
-        provider = provider,
+        provider = target,
         providerSetting = ProviderSetting.OpenAI(),
         messages = messages,
         tools = tools,
@@ -79,6 +83,23 @@ class AgentLoopTest {
         assertEquals(listOf("new scene"), reply.texts())
         assertEquals(direction.id, hooks.prepared.single().single().id)
         assertEquals(1, provider.requests.size)
+    }
+
+    @Test
+    fun missingFinalUsageDoesNotReuseToolStepMeasurement() = runTest {
+        provider.stream {
+            toolCall("call-1", "search")
+            usage(100, 10)
+            finish()
+        }
+        provider.stream {
+            text("answer")
+            finish()
+        }
+        val message = runToEnd(request(tools = listOf(tool("search")))).finished().message
+        assertEquals(100, message.usage?.promptTokens)
+        assertNull(message.lastUsage)
+        assertNull(message.contextTokens())
     }
 
     @Test
@@ -196,6 +217,63 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `progress tool waits for approval and sends one final result to parent`() = runTest {
+        var calls = 0
+        val delegate = Tool(
+            name = "delegate_subagents", description = "test",
+            needsApproval = { true },
+            executeWithProgress = { _, ctx ->
+                calls++
+                assertEquals("batch", ctx.callId)
+                assertFalse(ctx.interrupted)
+                ctx.report("running")
+                ctx.report("terminal")
+                listOf(UIMessagePart.Text("aggregate"))
+            },
+            execute = { error("wrong execution path") },
+        )
+        val user = UIMessage.user("hi")
+        provider.stream { toolCall("batch", "delegate_subagents"); finish() }
+        val waiting = runToEnd(request(messages = listOf(user), tools = listOf(delegate))).finished()
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("batch")), waiting.reason)
+        assertEquals(0, calls)
+        provider.stream { text("One parent summary"); finish() }
+        val approved = waiting.message.withApproval("batch", ToolApprovalState.Approved)
+        val events = runToEnd(request(messages = listOf(user, approved), tools = listOf(delegate)))
+        assertTrue(events.filterIsInstance<AgentEvent.MessageUpdated>().any {
+            it.message.getTools().any { tool -> tool.toolCallId == "batch" && tool.clientProgress == "running" && !tool.isExecuted }
+        })
+        val finished = events.finished().message
+        assertEquals(waiting.message.id, finished.id)
+        assertEquals(1, calls)
+        assertEquals("aggregate", finished.tool("batch").outputText())
+        assertEquals("terminal", finished.tool("batch").clientProgress)
+        assertEquals(2, provider.requests.size)
+        assertEquals("aggregate", provider.requests.last().messages.last().tool("batch").outputText())
+        assertNull(provider.requests.last().messages.last().tool("batch").clientProgress)
+    }
+
+    @Test
+    fun `progress tool receives exact interrupted call identity and persisted state on resume`() = runTest {
+        val message = assistant(UIMessagePart.Tool("replay", "delegate_subagents", "{}",
+            approvalState = ToolApprovalState.Approved, startedAt = kotlin.time.Clock.System.now(), clientProgress = "partial"))
+        var dispatched = 0
+        val delegate = Tool(name = "delegate_subagents", description = "test", needsApproval = { true },
+            executeWithProgress = { _, ctx ->
+                assertEquals(message.id.toString(), ctx.messageId)
+                assertEquals("replay", ctx.callId)
+                assertEquals("partial", ctx.previous)
+                if (!ctx.interrupted) dispatched++
+                listOf(UIMessagePart.Text("interrupted, no re-run"))
+            }, execute = { error("wrong execution path") })
+        provider.stream { text("Report interruption"); finish() }
+        val finished = runToEnd(request(messages = listOf(UIMessage.user("hi"), message), tools = listOf(delegate))).finished().message
+        assertEquals(0, dispatched)
+        assertEquals("interrupted, no re-run", finished.tool("replay").outputText())
+        assertEquals(1, provider.requests.size)
+    }
+
+    @Test
     fun `resuming re-checks approval for tools that have not been decided`() = runTest {
         var executed = false
         val tools = listOf(tool("shell", needsApproval = true) {
@@ -276,6 +354,121 @@ class AgentLoopTest {
     }
 
     @Test
+    fun ambiguousToolDefinitionsCannotConsumeAnApproval() = runTest {
+        var writes = 0
+        val approved = assistant(UIMessagePart.Tool("id", "write", "{}", approvalState = ToolApprovalState.Approved))
+        val defs = listOf(tool("write") { writes++; ok() }, tool("write", needsApproval = true) { writes++; ok() })
+        val rejected = runCatching { runToEnd(request(listOf(UIMessage.user("hi"), approved), defs)) }
+        assertTrue(rejected.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(provider.requests.isEmpty())
+        assertEquals(0, writes)
+        provider.stream { text("done"); finish() }
+        runToEnd(request(listOf(UIMessage.user("hi"), approved), defs.takeLast(1)))
+        assertEquals(1, writes)
+        assertEquals(1, provider.requests.size)
+    }
+
+    @Test
+    fun interruptedWriteIsNotReplayedOnContinuation() = runTest {
+        val started = CompletableDeferred<Unit>()
+        var writes = 0
+        val tools = listOf(tool("write") {
+            if (++writes == 1) {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+            ok()
+        })
+        provider.stream { toolCall("id", "write"); finish() }
+        provider.stream { text("verify"); finish() }
+        val events = mutableListOf<AgentEvent>()
+        val job = launch { runAgent(request(tools = tools), hooks).toList(events) }
+        started.await()
+        job.cancelAndJoin()
+        val interrupted = (events.last() as AgentEvent.MessageUpdated).message
+        val resumed = runToEnd(request(listOf(UIMessage.user("hi"), interrupted), tools)).finished()
+        assertEquals(1, writes)
+        assertEquals(interrupted.tool("id").startedAt, resumed.message.tool("id").startedAt)
+        assertTrue(provider.requests.last().messages.last().tool("id").outputText().contains("Outcome unknown"))
+    }
+
+    @Test
+    fun localToolTimeoutCompletesBatchOnce() = runTest {
+        val runs = mutableListOf<String>()
+        val tools = listOf(
+            tool("slow") {
+                runs += "slow"
+                kotlinx.coroutines.withTimeout(10L) { awaitCancellation() }
+            },
+            tool("next") { runs += "next"; ok() },
+        )
+        provider.stream { toolCall("a", "slow"); toolCall("b", "next"); finish() }
+        provider.stream { text("done"); finish() }
+        val message = runToEnd(request(tools = tools)).finished().message
+        assertEquals(listOf("slow", "next"), runs)
+        assertTrue(message.tool("a").outputText().contains("timed out"))
+        assertTrue(message.getTools().all { it.isExecuted })
+        assertEquals(2, provider.requests.size)
+    }
+
+    @Test
+    fun `two streams without provider IDs keep split arguments and separate results`() = runTest {
+        var runs = 0
+        val tools = listOf(tool("write") { listOf(UIMessagePart.Text("result-${++runs}")) })
+        repeat(2) {
+            provider.stream {
+                val decoder = ChatCompletionsStreamDecoder()
+                for (frame in listOf(
+                    """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write","arguments":"{"}}]}}]}""",
+                    """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}""",
+                    "[DONE]",
+                )) {
+                    for (chunk in decoder.accept(SseEvent(data = frame)).chunks) emit(chunk)
+                }
+            }
+        }
+        provider.stream { text("done"); finish() }
+        val calls = runToEnd(request(tools = tools)).finished().message.getTools()
+        assertEquals(2, runs)
+        assertEquals(2, calls.map { it.toolCallId }.distinct().size)
+        assertEquals(listOf("{}", "{}"), calls.map { it.input })
+        assertEquals(listOf("result-1", "result-2"), calls.map { it.outputText() })
+    }
+
+    @Test
+    fun `later stream cannot rewrite an executed call via start delta or output`() = runTest {
+        for (bad in listOf(
+            StreamChunk.ToolCallStart("old", "write"),
+            StreamChunk.ToolCallDelta("old", inputDelta = "bad"),
+            StreamChunk.ToolCallOutput("old", "bad"),
+        )) {
+            val previous = assistant(UIMessagePart.Tool("old", "write", "{}", output = ok()))
+            provider.stream { emit(bad); finish() }
+            val failure = runCatching {
+                runToEnd(request(messages = listOf(UIMessage.user("hi"), previous)))
+            }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("reused across model steps"))
+            assertEquals("{}", previous.tool("old").input)
+            assertEquals("ok", previous.tool("old").outputText())
+        }
+    }
+
+    @Test
+    fun `resumed duplicate call IDs cannot execute or overwrite another result`() = runTest {
+        var count = 0
+        val tools = listOf(tool("write") { count++; ok() })
+        val message = assistant(
+            UIMessagePart.Tool("same", "write", "{}"),
+            UIMessagePart.Tool("same", "write", "{}"),
+        )
+        val failure = runCatching {
+            runToEnd(request(messages = listOf(UIMessage.user("hi"), message), tools = tools))
+        }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("duplicate tool call ID"))
+        assertEquals(0, count)
+    }
+
+    @Test
     fun `tool failures are reported to the model and the run continues`() = runTest {
         val tools = listOf(tool("broken") { throw IllegalStateException("disk full") })
         provider.stream {
@@ -292,6 +485,7 @@ class AgentLoopTest {
         val output = finished.message.tool("call-1").outputText()
         assertTrue(output.contains("IllegalStateException"))
         assertTrue(output.contains("disk full"))
+        assertFalse(output.contains("AgentLoopTest"))
         assertEquals(AgentFinishReason.Completed, finished.reason)
     }
 
@@ -504,6 +698,48 @@ class AgentLoopTest {
         assertEquals(TokenUsage(promptTokens = 150, completionTokens = 20, totalTokens = 170), message.lastUsage)
         assertEquals(2, message.stepCount)
         assertNotNull(message.generationTimeMs)
+    }
+
+    @Test
+    fun retryStaysWithOriginalProviderWhileAnotherChatCompletes() = runTest {
+        val other = FakeProvider()
+        val otherModel = Model(modelId = "other-model")
+        val a = UIMessage.user("a".repeat(32_768))
+        val b = UIMessage.user("b")
+        val retrying = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        provider.stream {
+            order += "A"
+            text("partial")
+            throw IOException("connection reset")
+        }
+        other.stream {
+            order += "B"
+            text("second")
+            finish()
+        }
+        provider.stream {
+            order += "A retry"
+            text("first")
+            finish()
+        }
+        val first = async {
+            val events = mutableListOf<AgentEvent>()
+            runAgent(request(listOf(a), retry = RetryPolicy.NETWORK), hooks).collect {
+                events += it
+                if (it is AgentEvent.Retrying) retrying.complete(Unit)
+            }
+            events.finished().message
+        }
+        retrying.await()
+        val second = runToEnd(request(listOf(b), target = other), RecordingHooks(otherModel))
+        assertEquals(listOf("second"), second.finished().message.texts())
+        assertEquals(listOf("first"), first.await().texts())
+        assertEquals(listOf("A", "B", "A retry"), order)
+        assertEquals(listOf(listOf(a), listOf(a)), provider.requests.map { it.messages })
+        assertEquals(listOf(model.id, model.id), provider.requests.map { it.params.model.id })
+        assertEquals(listOf(b), other.requests.single().messages)
+        assertEquals(otherModel.id, other.requests.single().params.model.id)
     }
 
     @Test

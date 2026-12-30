@@ -78,7 +78,7 @@ object SettingsJsonMigrator {
 
             JsonInstant.encodeToString(JsonObject(root))
         }.onFailure {
-            Log.e(TAG, "migrate: Failed to migrate settings JSON, using original", it)
+            Log.e(TAG, "Settings migration failed (${it.javaClass.simpleName}), using original")
         }.getOrDefault(settingsJson)
     }
 }

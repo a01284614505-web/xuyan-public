@@ -1,5 +1,6 @@
 package me.rerere.document.pdf
 
+import me.rerere.document.LocalDocument
 import java.text.Bidi
 import java.text.Normalizer
 import kotlin.math.abs
@@ -11,7 +12,7 @@ import kotlin.math.sqrt
  * 解释页面内容流，按字形坐标还原行、空格和段落。
  * 文字按内容流顺序输出（大多数生成器的绘制顺序即阅读顺序），不做版面重排。
  */
-internal class PdfTextExtractor(private val file: PdfFile) {
+internal class PdfTextExtractor(private val file: PdfFile, private val strict: Boolean = false) {
     private val fontCache = HashMap<Any, PdfFont>()
 
     // 默认配置下关闭的可选内容组（按解析后的对象实例比较）
@@ -69,7 +70,7 @@ internal class PdfTextExtractor(private val file: PdfFile) {
     }
 
     fun extract(page: PdfDict): String {
-        val builder = LineBuilder()
+        val builder = LineBuilder(if (strict) LocalDocument.MAX_TEXT else null)
         interpret(page, builder)
         return builder.finish()
     }
@@ -82,7 +83,7 @@ internal class PdfTextExtractor(private val file: PdfFile) {
         // 每个注释从初始图形状态开始，不受页面内容遗留的裁剪等状态影响
         (file.resolve(page["Annots"]) as? PdfArray)?.items?.forEach { item ->
             val annot = file.resolve(item) as? PdfDict ?: return@forEach
-            runCatching { drawAnnotation(annot, Interpreter(pageSink)) }
+            runCatching { drawAnnotation(annot, Interpreter(pageSink)) }.onFailure { if (strict) throw it }
         }
     }
 
@@ -201,11 +202,14 @@ internal class PdfTextExtractor(private val file: PdfFile) {
             is PdfArray -> contents.items.mapNotNull { file.resolve(it) as? PdfStream }
             else -> emptyList()
         }
-        if (streams.size == 1) return file.decodeStream(streams[0]) ?: ByteArray(0)
+        fun decode(stream: PdfStream): ByteArray? = file.decodeStream(stream).also {
+            if (strict) requireNotNull(it)
+        }
+        if (streams.size == 1) return decode(streams[0]) ?: ByteArray(0)
         // 多个内容流之间可能在任意 token 处切分，拼接时用换行分隔
         val out = java.io.ByteArrayOutputStream()
         for (s in streams) {
-            file.decodeStream(s)?.let { out.write(it) }
+            decode(s)?.let { out.write(it) }
             out.write('\n'.code)
         }
         return out.toByteArray()
@@ -271,7 +275,8 @@ internal class PdfTextExtractor(private val file: PdfFile) {
             while (true) {
                 val obj = try {
                     lexer.readObject(contentStream = true)
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
+                    if (strict) throw failure
                     null
                 } ?: break
                 if (obj === PdfInlineImage) {
@@ -284,7 +289,8 @@ internal class PdfTextExtractor(private val file: PdfFile) {
                 }
                 try {
                     operator(obj.name, operands, fonts, xObjects, properties, resources, depth)
-                } catch (_: Exception) {
+                } catch (failure: Exception) {
+                    if (strict) throw failure
                     // 单个操作符出错不影响后续内容
                 }
                 operands.clear()
@@ -486,6 +492,7 @@ internal class PdfTextExtractor(private val file: PdfFile) {
             val fs = state.fontSize
             val th = state.horizontalScale
             val vertical = font.vertical
+            if (strict) require(bytes.size <= 256 * 1024)
             for (glyph in font.decode(bytes)) {
                 val m = tm.times(ctm)
                 val spacing = state.charSpacing + if (glyph.wordSpace) state.wordSpacing else 0f
@@ -595,7 +602,7 @@ internal fun interface GlyphSink {
  * 把字形流合并成行：同一基线且位置连续的字形属于同一行，间隙足够大时插入空格，
  * 行距明显变大或回到上方时插入空行。
  */
-internal class LineBuilder : GlyphSink {
+internal class LineBuilder(private var remaining: Int? = null) : GlyphSink {
     private val out = StringBuilder()
     private val line = StringBuilder()
     private var hasLine = false
@@ -630,6 +637,10 @@ internal class LineBuilder : GlyphSink {
     private class RecentGlyph(val text: String, val x: Float, val y: Float)
 
     override fun add(text: String, ox: Float, oy: Float, ex: Float, ey: Float, glyphSize: Float, dx: Float, dy: Float) {
+        remaining?.let {
+            require(text.length <= it)
+            remaining = it - text.length
+        }
         if (text.isEmpty()) {
             // 无法映射的字形仍推进位置
             if (hasLine) {

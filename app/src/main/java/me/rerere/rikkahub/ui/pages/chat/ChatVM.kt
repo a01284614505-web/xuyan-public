@@ -43,6 +43,12 @@ import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.data.rp.RpConfig
+import me.rerere.rikkahub.data.rp.RpWorld
+import me.rerere.rikkahub.data.rp.RpCharacterCard
+import me.rerere.rikkahub.data.model.HybridCardReview
+import me.rerere.rikkahub.data.rp.RpImportConfirmation
+import me.rerere.rikkahub.data.model.CardAction
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.service.ChatError
@@ -181,6 +187,11 @@ class ChatVM(
     fun finishEditQueuedMessage(id: Uuid, parts: List<UIMessagePart>?) =
         chatService.finishEditQueuedMessage(_conversationId, id, parts)
 
+    fun beginScopedQueuedMessageEdit(id: Uuid) = chatService.beginScopedQueuedMessageEdit(_conversationId, id)
+
+    fun finishScopedQueuedMessageEdit(edit: me.rerere.rikkahub.service.QueuedMessageEdit, parts: List<UIMessagePart>?) =
+        chatService.finishScopedQueuedMessageEdit(edit, parts)
+
     fun resumeMessageQueue() = chatService.resumeInbox(_conversationId)
 
     // 这个会话启动的后台命令，按启动时间排序
@@ -226,6 +237,25 @@ class ChatVM(
     fun updateAssistant(assistant: Assistant) {
         viewModelScope.launch {
             chatService.updateChatAssistant(_conversationId) { assistant }
+        }
+    }
+
+    /** A chat-page mode switch is a deliberate assistant preference, not a stale
+     * copy of the other conversation settings. Keep the RP permission independent. */
+    fun setRealtimeDelivery(conversationId: Uuid, expectedAssistantId: Uuid, enabled: Boolean) {
+        if (_conversationId != conversationId) return
+        viewModelScope.launch {
+            settingsStore.update { settings ->
+                val current = conversation.value
+                if (current.id != conversationId || current.assistantId != expectedAssistantId) return@update settings
+                val model = settings.getChatModelOf(current)
+                val assistant = settings.assistants.firstOrNull { it.id == expectedAssistantId } ?: return@update settings
+                if (enabled && (model == null || !assistant.messageDelivery.realtimeAvailable(
+                        current.isolatedStory, model.persistentReasoning))) return@update settings
+                settings.copy(assistants = settings.assistants.map {
+                    if (it.id == expectedAssistantId) it.copy(messageDelivery = it.messageDelivery.copy(realtime = enabled)) else it
+                })
+            }
         }
     }
 
@@ -369,31 +399,46 @@ class ChatVM(
         )
     }
 
+    internal suspend fun discuss(expected: Conversation, request: me.rerere.rikkahub.data.rp.RpDiscussion.Request): String {
+        check(expected.id == _conversationId)
+        return chatService.discuss(expected, request)
+    }
+
+    internal suspend fun previewRewrite(expected: Conversation, message: UIMessage, seed: Int?) =
+        chatService.previewRewrite(expected, message, seed)
+
+    internal fun rewrite(expected: Conversation, message: UIMessage, seed: Int?) {
+        if (expected.id == _conversationId) chatService.regenerateAtMessage(_conversationId, message.id, expected, seed)
+    }
+
     fun regenerateAtMessage(message: UIMessage) {
         chatService.regenerateAtMessage(_conversationId, message.id)
     }
 
     fun handleToolApproval(
+        displayed: Conversation,
         toolCallId: String,
         approved: Boolean,
         reason: String = ""
     ) {
-        chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
+        chatService.handleToolApproval(_conversationId, toolCallId, approved, reason, displayed = displayed)
     }
 
     fun handleToolAnswer(
+        displayed: Conversation,
         toolCallId: String,
         answer: String,
     ) {
-        chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
+        chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer, displayed = displayed)
     }
 
     fun interruptWith(job: Job, parts: List<UIMessagePart>) =
         chatService.interruptWith(_conversationId, job, parts)
 
     fun stopGeneration() {
+        val id = _conversationId
         viewModelScope.launch {
-            chatService.stopGeneration(_conversationId)
+            chatService.stopGeneration(id)
         }
     }
 
@@ -444,10 +489,11 @@ class ChatVM(
         }
     }
 
-    fun selectMessageNode(nodeId: Uuid, selectIndex: Int) {
+    fun selectMessageNode(conversationId: Uuid, nodeId: Uuid, selectIndex: Int, expectedMessageId: Uuid) {
         viewModelScope.launch {
+            if (_conversationId != conversationId) return@launch
             try {
-                chatService.selectMessageNode(_conversationId, nodeId, selectIndex)
+                chatService.selectMessageNode(conversationId, nodeId, selectIndex, expectedMessageId)
             } catch (e: ApiException) {
                 // 界面上的分支已经过时（比如刚被清理掉），切换不了就算了
                 Log.w(TAG, "selectMessageNode: ${e.message}")
@@ -455,20 +501,71 @@ class ChatVM(
         }
     }
 
-    fun sendStoryChoice(source: Uuid, text: String, signed: Boolean): Boolean =
-        chatService.sendStoryChoice(_conversationId, source, text, signed)
-
-    suspend fun runTavernButton(scriptId: String, label: String): Boolean =
-        chatService.runTavernButton(_conversationId, scriptId, label)
-
-    suspend fun startStory(rp: RpConfig) = chatService.startStory(_conversationId, rp)
-
-    suspend fun updateConversationRp(rp: RpConfig) {
-        chatService.updateConversationRp(_conversationId, rp)
+    internal fun retryPendingTavernMvu(source: Uuid) {
+        val conversationId = _conversationId
+        viewModelScope.launch {
+            try {
+                if (!chatService.retryPendingTavernMvu(conversationId, source))
+                    chatService.addError(IllegalStateException("MVU pending update still needs an enabled Helper and unchanged selected floor"), conversationId)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { chatService.addError(e, conversationId) }
+        }
     }
 
-    suspend fun previewConversationRp(rp: RpConfig) =
-        chatService.previewConversationRp(_conversationId, rp)
+    internal suspend fun submitTavernPage(expected: Conversation, source: Uuid,
+        mutation: me.rerere.rikkahub.data.rp.TavernPageMutation?, text: String?, signed: Boolean, revision: Long): Boolean =
+        expected.id == _conversationId && !inputState.isEditing() &&
+            chatService.submitTavernPage(expected, source, mutation, text, signed, revision)
+
+    fun sendStoryChoice(source: Uuid, text: String, signed: Boolean, nativeBranch: List<Uuid>? = null): Boolean =
+        chatService.sendStoryChoice(_conversationId, source, text, signed, nativeBranch)
+
+    fun tavernMessageRendered(messageId: Uuid, user: Boolean, lineage: String) {
+        viewModelScope.launch {
+            chatService.tavernMessageRendered(_conversationId, messageId, user, lineage)
+        }
+    }
+
+    suspend fun runTavernButton(scriptId: String, label: String): Boolean {
+        var draft: String? = null
+        val committed = chatService.runTavernButton(_conversationId, scriptId, label) { draft = it }
+        if (committed && !inputState.isEditing()) draft?.let { inputState.appendText(it) }
+        return committed
+    }
+
+    private fun requireRpEditorTarget(conversationId: Uuid) {
+        check(_conversationId == conversationId) { "已切换会话，请重新打开 RP 设置" }
+    }
+
+    internal suspend fun applyCard(
+        source: Conversation,
+        review: RpImportConfirmation<HybridCardReview, Conversation>,
+        action: CardAction,
+        tools: Set<LocalToolOption>,
+    ): Conversation? {
+        requireRpEditorTarget(source.id)
+        return chatService.applyCard(source, review, action, tools)
+    }
+
+    internal suspend fun updateChatWorld(source: Conversation, world: RpWorld?) {
+        requireRpEditorTarget(source.id)
+        chatService.updateChatWorld(source, world)
+    }
+
+    suspend fun startStory(conversationId: Uuid, expected: RpConfig, rp: RpConfig): Conversation {
+        requireRpEditorTarget(conversationId)
+        return chatService.startStory(conversationId, expected, rp)
+    }
+
+    suspend fun updateConversationRp(conversationId: Uuid, expected: RpConfig, rp: RpConfig) {
+        requireRpEditorTarget(conversationId)
+        chatService.updateConversationRp(conversationId, expected, rp)
+    }
+
+    suspend fun previewConversationRp(conversationId: Uuid, expected: RpConfig, rp: RpConfig): me.rerere.rikkahub.data.rp.RpAssembler.Result {
+        requireRpEditorTarget(conversationId)
+        return chatService.previewConversationRp(conversationId, expected, rp)
+    }
 
     fun updateConversationSystemPrompt(systemPrompt: String?) {
         viewModelScope.launch {

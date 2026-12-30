@@ -76,6 +76,27 @@ fun MaterialMarkdown(
     streaming: Boolean = false,
     onLinkClick: ((url: String) -> Unit)? = null,
 ) {
+    val leaf: @Composable (String, Modifier) -> Unit = { value, child ->
+        MaterialMarkdownLeaf(value, child, style, theme, components, softBreakAsLineBreak, streaming, onLinkClick)
+    }
+    MarkdownExtensionsHost(content, modifier, streaming) { value, child ->
+        MarkdownRpExtensionLeaf(value, child, streaming, leaf)
+    }
+}
+
+@Composable
+internal fun MaterialMarkdownLeaf(
+    content: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    theme: MarkdownTheme = MaterialMarkdownDefaults.theme(style),
+    components: MarkdownComponents = MaterialMarkdownDefaults.components,
+    softBreakAsLineBreak: Boolean = true,
+    streaming: Boolean = false,
+    onLinkClick: ((url: String) -> Unit)? = null,
+) {
+    val decoratedComponents = withFootnoteLinks(components)
+    val uriHandler = LocalUriHandler.current
     val merged = LocalTextStyle.current.merge(style)
     val resolved = merged.copy(color = merged.color.takeOrElse { LocalContentColor.current })
     // 插槽里的组件（代码块、表格工具栏等）用 Material 的 Text，让它们也拿到正文样式
@@ -85,10 +106,16 @@ fun MaterialMarkdown(
             modifier = modifier,
             style = resolved,
             theme = theme,
-            components = components,
+            components = decoratedComponents,
             softBreakAsLineBreak = softBreakAsLineBreak,
             streaming = streaming,
-            onLinkClick = onLinkClick,
+            onLinkClick = { url ->
+                // Reserved per-message footnote anchors cannot become browser requests.
+                if (!isFootnoteAnchor(url)) {
+                    if (onLinkClick != null) onLinkClick(url)
+                    else runCatching { uriHandler.openUri(url) }
+                }
+            },
         )
     }
 }

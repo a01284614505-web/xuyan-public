@@ -3,7 +3,8 @@ package me.rerere.rikkahub.ui.pages.setting
 import android.content.ClipData
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,6 +81,12 @@ import me.rerere.rikkahub.ui.pages.setting.components.PresetThemeButtonGroup
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.CustomTheme
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
+import me.rerere.rikkahub.ui.theme.LocalReadingTheme
+import me.rerere.rikkahub.ui.theme.ReadingTheme
+import me.rerere.rikkahub.ui.theme.originalPalette
+import me.rerere.rikkahub.ui.theme.selectPalette
+import me.rerere.rikkahub.ui.theme.removePalette
+import me.rerere.rikkahub.ui.theme.paletteFor
 import me.rerere.rikkahub.utils.plus
 import me.rerere.ui.components.RikkaConfirmDialog
 import org.koin.androidx.compose.koinViewModel
@@ -95,6 +102,14 @@ private val themeJson = Json {
 @Composable
 fun SettingThemePage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val layout = LocalReadingTheme.current
+    val layoutName = when (layout) {
+        ReadingTheme.BOOK -> "书页"
+        ReadingTheme.GLASS -> "玻璃"
+        ReadingTheme.STANDARD -> "续言原版"
+    }
+    val dynamic = settings.dynamicColor && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val activePalette = if (dynamic) "" else settings.paletteFor()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val clipboardManager = LocalClipboard.current
     val toaster = LocalToaster.current
@@ -110,7 +125,7 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text(stringResource(R.string.setting_page_theme_setting)) },
+                title = { Text("配色") },
                 navigationIcon = { BackButton() },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors
@@ -124,8 +139,84 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
             contentPadding = innerPadding + PaddingValues(8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (settings.dynamicColor) {
-                item("dynamicColorHint") {
+            item("layoutPalette") {
+                Column(Modifier.padding(horizontal = 12.dp)) {
+                    Text(
+                        if (dynamic) "当前使用系统动态色。选取配色将关闭动态色，不改变界面样式。"
+                        else "此配色适用于所有界面样式。切换样式不改变当前配色。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        enabled = activePalette != layout.originalPalette,
+                        onClick = { vm.updateSettings { it.selectPalette(layout.originalPalette, layout) } },
+                    ) { Text("使用${layoutName}推荐配色") }
+                }
+            }
+            item("presetThemes") {
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.setting_theme_page_preset_themes),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceBright)
+                    ) {
+                        PresetThemeButtonGroup(
+                            themeId = activePalette,
+                            modifier = Modifier.fillMaxWidth(),
+                            onChangeTheme = {
+                                vm.updateSettings { latest -> latest.selectPalette(it, layout) }
+                            }
+                        )
+                    }
+                }
+            }
+
+            item("customThemesHeader") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.setting_theme_page_custom_themes),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { showImportDialog = true }
+                        ) {
+                            Icon(HugeIcons.FileImport, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.setting_theme_page_import_theme))
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                editingTheme = null
+                                showEditSheet = true
+                            }
+                        ) {
+                            Icon(HugeIcons.PlusSign, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.setting_theme_page_add_theme))
+                        }
+                    }
+                }
+            }
+
+            if (settings.customThemes.isEmpty()) {
+                item("emptyCustomThemes") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -133,7 +224,7 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = stringResource(R.string.setting_theme_page_dynamic_color_hint),
+                            text = stringResource(R.string.setting_theme_page_no_custom_themes),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -141,111 +232,30 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
                 }
             }
 
-            if (!settings.dynamicColor) {
-                item("presetThemes") {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.setting_theme_page_preset_themes),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(MaterialTheme.colorScheme.surfaceBright)
-                        ) {
-                            PresetThemeButtonGroup(
-                                themeId = settings.themeId,
-                                modifier = Modifier.fillMaxWidth(),
-                                onChangeTheme = {
-                                    vm.updateSettings { latest -> latest.copy(themeId = it) }
-                                }
+            items(settings.customThemes, key = { it.id }) { theme ->
+                CustomThemeItem(
+                    theme = theme,
+                    isSelected = activePalette == theme.id,
+                    onSelect = {
+                        vm.updateSettings { it.selectPalette(theme.id, layout) }
+                    },
+                    onExport = {
+                        val json = themeJson.encodeToString(theme)
+                        scope.launch {
+                            clipboardManager.setClipEntry(
+                                ClipEntry(ClipData.newPlainText("theme", json))
                             )
                         }
+                        toaster.show(exportSuccessMsg, type = ToastType.Success)
+                    },
+                    onEdit = {
+                        editingTheme = theme
+                        showEditSheet = true
+                    },
+                    onDelete = {
+                        deletingTheme = theme
                     }
-                }
-
-                item("customThemesHeader") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.setting_theme_page_custom_themes),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = { showImportDialog = true }
-                            ) {
-                                Icon(HugeIcons.FileImport, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.setting_theme_page_import_theme))
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    editingTheme = null
-                                    showEditSheet = true
-                                }
-                            ) {
-                                Icon(HugeIcons.PlusSign, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.setting_theme_page_add_theme))
-                            }
-                        }
-                    }
-                }
-
-                if (settings.customThemes.isEmpty()) {
-                    item("emptyCustomThemes") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = stringResource(R.string.setting_theme_page_no_custom_themes),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                items(settings.customThemes, key = { it.id }) { theme ->
-                    CustomThemeItem(
-                        theme = theme,
-                        isSelected = settings.themeId == theme.id,
-                        onSelect = {
-                            vm.updateSettings { it.copy(themeId = theme.id) }
-                        },
-                        onExport = {
-                            val json = themeJson.encodeToString(theme)
-                            scope.launch {
-                                clipboardManager.setClipEntry(
-                                    ClipEntry(ClipData.newPlainText("theme", json))
-                                )
-                            }
-                            toaster.show(exportSuccessMsg, type = ToastType.Success)
-                        },
-                        onEdit = {
-                            editingTheme = theme
-                            showEditSheet = true
-                        },
-                        onDelete = {
-                            deletingTheme = theme
-                        }
-                    )
-                }
+                )
             }
         }
     }
@@ -255,16 +265,11 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
             theme = editingTheme,
             onDismiss = { showEditSheet = false },
             onSave = { theme ->
-                val newThemes = if (editingTheme != null) {
-                    settings.customThemes.map { if (it.id == theme.id) theme else it }
-                } else {
-                    settings.customThemes + theme
-                }
-                vm.updateSettings {
-                    it.copy(
-                        customThemes = newThemes,
-                        themeId = theme.id
-                    )
+                val editing = editingTheme != null
+                vm.updateSettings { latest ->
+                    val themes = if (editing) latest.customThemes.map { if (it.id == theme.id) theme else it }
+                        else latest.customThemes + theme
+                    latest.copy(customThemes = themes).selectPalette(theme.id, layout)
                 }
                 showEditSheet = false
             }
@@ -277,10 +282,8 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
             onImport = { theme ->
                 val importedTheme = theme.copy(id = Uuid.random().toString())
                 vm.updateSettings {
-                    it.copy(
-                        customThemes = it.customThemes + importedTheme,
-                        themeId = importedTheme.id
-                    )
+                    it.copy(customThemes = it.customThemes + importedTheme)
+                        .selectPalette(importedTheme.id, layout)
                 }
                 showImportDialog = false
                 toaster.show(importSuccessMsg, type = ToastType.Success)
@@ -295,9 +298,7 @@ fun SettingThemePage(vm: SettingVM = koinViewModel()) {
         dismissText = stringResource(android.R.string.cancel),
         onConfirm = {
             deletingTheme?.let { theme ->
-                val newThemes = settings.customThemes.filter { it.id != theme.id }
-                val newThemeId = if (settings.themeId == theme.id) "sakura" else settings.themeId
-                vm.updateSettings { it.copy(customThemes = newThemes, themeId = newThemeId) }
+                vm.updateSettings { it.removePalette(theme.id, layout) }
             }
             deletingTheme = null
         },
@@ -324,7 +325,7 @@ private fun CustomThemeItem(
         modifier = Modifier
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable { onSelect() },
+            .selectable(selected = isSelected, role = Role.RadioButton, onClick = onSelect),
         headlineContent = { Text(theme.name.ifEmpty { "Unnamed" }) },
         leadingContent = {
             Box(contentAlignment = Alignment.Center) {
@@ -354,7 +355,7 @@ private fun CustomThemeItem(
                     Icon(
                         HugeIcons.Tick01,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = scheme.onPrimary,
                         modifier = Modifier.size(16.dp)
                     )
                 }

@@ -2,6 +2,16 @@ package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowUp01
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -74,14 +84,22 @@ internal fun StoryDraftDialog(
                     LazyColumn(Modifier.heightIn(max = 400.dp)) {
                         node.messages.forEachIndexed { index, message ->
                             item {
-                                TextButton(
-                                    enabled = picks.isEmpty() && index != node.selectIndex,
-                                    onClick = {
-                                        onSelect(node.copy(selectIndex = index))
-                                        dismiss()
-                                    },
-                                ) {
-                                    Text(if (index == node.selectIndex) "正在使用 · ${index + 1}" else "切换到 ${index + 1}")
+                                val selected = index == node.selectIndex
+                                val canSelect = picks.isEmpty() && !selected
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.weight(1f).selectable(
+                                        selected = selected, enabled = canSelect, role = Role.RadioButton,
+                                        onClick = { onSelect(node.copy(selectIndex = index)); dismiss() },
+                                    ), verticalAlignment = Alignment.CenterVertically) {
+                                        RadioButton(selected = selected, onClick = null, enabled = canSelect || selected)
+                                        Text(if (selected) "当前版本 ${index + 1}" else "版本 ${index + 1}",
+                                            style = MaterialTheme.typography.titleSmall)
+                                    }
+                                    if (canMix && excerpts[index].isNotEmpty()) IconButton(
+                                        onClick = { expanded = if (expanded == index) null else index },
+                                    ) {
+                                        Icon(if (expanded == index) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01, if (expanded == index) "收起片段" else "选取 ${excerpts[index].size} 个片段")
+                                    }
                                 }
                                 if (message.storySources.isNotEmpty()) {
                                     val labels = message.storySources.map { id ->
@@ -91,16 +109,12 @@ internal fun StoryDraftDialog(
                                     Text("手改自 " + labels.joinToString("、"), color = MaterialTheme.colorScheme.primary)
                                 }
                                 if (expanded != index) Text(message.toText().take(100).ifBlank { "无正文" }, maxLines = 3)
-                                if (canMix && excerpts[index].isNotEmpty()) {
-                                    TextButton(onClick = { expanded = if (expanded == index) null else index }) {
-                                        Text(if (expanded == index) "收起" else "选取片段 · ${excerpts[index].size}")
-                                    }
-                                }
+
                             }
                             if (canMix && expanded == index) {
                                 itemsIndexed(excerpts[index]) { _, excerpt ->
                                     val order = picks.indexOf(excerpt)
-                                    Row {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                                         Checkbox(
                                             checked = order >= 0,
                                             onCheckedChange = { checked ->
@@ -108,7 +122,8 @@ internal fun StoryDraftDialog(
                                                 draft = null
                                             }
                                         )
-                                        Text(if (order >= 0) "〔${order + 1}〕${excerpt.text}" else excerpt.text)
+                                        Text(if (order >= 0) "〔${order + 1}〕${excerpt.text}" else excerpt.text,
+                                            modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                                     }
                                 }
                             }

@@ -154,9 +154,10 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        automatic: Boolean,
     ): MemoryConsolidationRun? = withContext(Dispatchers.IO) {
         try {
-            consolidateStore(memoryId, conversationIds, fullReview)
+            consolidateStore(memoryId, conversationIds, fullReview, automatic)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -223,9 +224,10 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        automatic: Boolean,
     ): MemoryConsolidationRun? {
         val settings = settingsStore.awaitLoaded()
-        val assistants = settings.assistants.filter { it.enableMemory && it.memoryId == memoryId }
+        val assistants = settings.assistants.filter { it.canConsolidate(memoryId, automatic) }
         if (assistants.isEmpty()) return null
         val assistantIds = assistants.map { it.id }.toSet()
 
@@ -242,7 +244,7 @@ class MemoryConsolidator(
         val files = draft.repository.getFiles(memoryId).filter { it.isVisibleToModel() && memoryGraphRepository.isRecallable(it, memoryId) }
         val eligibleBatches = batches.filter { it.eligibleTurns.isNotEmpty() }
         if (eligibleBatches.isEmpty() && (!fullReview || files.isEmpty())) {
-            return if (batches.isEmpty()) null else commitRun(draft, batches, fullReview)
+            return if (batches.isEmpty()) null else commitRun(draft, batches, fullReview, automatic = automatic)
         }
 
         val (model, reasoningLevel) = settings.consolidationModel(
@@ -250,7 +252,7 @@ class MemoryConsolidator(
             assistants.first()
         )
             ?: error("No model available")
-        val providerSetting = model.findProvider(settings.providers) ?: error("Provider not found")
+        val providerSetting = model.findProvider(settings.providers)?.takeIf { it.enabled } ?: error("Provider unavailable")
         // 梦境处理记忆内容；整份遗忘通过用户操作。
         val sources = eligibleBatches.flatMap { batch ->
             batch.eligibleTurns.map { turn ->
@@ -276,6 +278,13 @@ class MemoryConsolidator(
                 val system = (listOf(personaContext, systemPrompt) + tools.map { it.systemPrompt(model, messages) })
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
+                val live = settingsStore.settingsFlow.value
+                check(batches.all { batch ->
+                    live.getAssistantById(batch.conversation.assistantId)?.canConsolidate(memoryId, automatic) == true
+                } && live.assistants.any { it.canConsolidate(memoryId, automatic) } &&
+                    live.findModelById(model.id)?.copy(tools = emptySet()) == model &&
+                    model.findProvider(live.providers) == providerSetting
+                ) { "Memory or provider settings changed during Dreaming" }
                 return StepRequest(messages = listOf(UIMessage.system(system)) + messages, params = params)
             }
         }
@@ -305,7 +314,7 @@ class MemoryConsolidator(
         check(finished.reason == AgentFinishReason.Completed) {
             "Dreaming ended before completing the batch"
         }
-        return commitRun(draft, batches, fullReview)
+        return commitRun(draft, batches, fullReview, automatic = automatic)
     }
 
     private suspend fun commitRun(
@@ -313,11 +322,12 @@ class MemoryConsolidator(
         batches: List<Batch>,
         fullReview: Boolean,
         weeklyGrant: String? = null,
+        automatic: Boolean = false,
     ): MemoryConsolidationRun {
         val advanced = mutableSetOf<Uuid>()
         memoryRepository.commitDraft(draft) { persistChanges ->
             val eligibleAssistants = settingsStore.awaitLoaded().assistants
-                .filter { it.enableMemory && it.memoryId == draft.memoryId }
+                .filter { it.canConsolidate(draft.memoryId, automatic) }
                 .map { it.id }.toSet()
             check(eligibleAssistants.isNotEmpty() && batches.all { it.conversation.assistantId in eligibleAssistants }) {
                 "Memory settings changed during Dreaming"
@@ -639,6 +649,10 @@ internal fun List<IndexedValue<UIMessage>>.toMemoryTranscript(
         listOfNotNull("[${message.role.name} #$position$source]: $text".takeIf { text.isNotEmpty() }) + memoryWrites
     }.joinToString("\n\n")
 
+
+// Manual follow-up batches have fullReview=false too. Only the trigger determines consent.
+internal fun Assistant.canConsolidate(storeId: String, automatic: Boolean): Boolean =
+    enableMemory && memoryId == storeId && (!automatic || autoConsolidateMemory)
 
 internal fun weeklyRoute(assistant: Assistant, model: Model, provider: me.rerere.ai.provider.ProviderSetting) =
     memoryEvidenceHash("${assistant.id}|${assistant.memoryId}|${model.id}|${model.modelId}|${provider.id}")

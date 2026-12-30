@@ -54,21 +54,19 @@ fun RikkahubTheme(
     }
     val amoledDarkMode by rememberAmoledDarkMode()
 
-    val readingTheme = when {
-        settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> ReadingTheme.STANDARD
-        settings.themeId == BOOK_THEME_ID -> ReadingTheme.BOOK
-        settings.themeId == GLASS_THEME_ID -> ReadingTheme.GLASS
-        else -> ReadingTheme.STANDARD
-    }
-
+    val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val useDynamic = settings.dynamicColor && dynamicAvailable
+    val readingTheme = settings.readingLayout(dynamicAvailable)
+    val palette = settings.paletteFor()
     val colorScheme = when {
-        settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+        useDynamic -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         else -> {
-            val theme = findThemeById(settings.themeId, settings.customThemes)
-                ?: findPresetTheme(settings.themeId)
+            val theme = remember(palette, settings.customThemes) {
+                findThemeById(palette, settings.customThemes) ?: findPresetTheme(palette)
+            }
             theme.getColorScheme(dark = darkTheme)
         }
     }

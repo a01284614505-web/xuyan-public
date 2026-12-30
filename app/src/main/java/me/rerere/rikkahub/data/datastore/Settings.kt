@@ -67,6 +67,8 @@ data class Settings(
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
+    // Remember user-owned retired catalog identities even when their values are later reset.
+    val retainedLegacyProviderIds: Set<Uuid> = emptySet(),
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
     val corePersona: CorePersona? = null,
     val assistantTags: List<Tag> = emptyList(),
@@ -114,6 +116,7 @@ data class NetworkSetting(
     val initialSearchCharacters: Int = 1000,
     val budgetApprovalTimeoutSeconds: Int = 0,
     val budgetStrictApproval: Boolean = false,
+    val subagents: me.rerere.rikkahub.data.ai.subagents.SubagentSettings = me.rerere.rikkahub.data.ai.subagents.SubagentSettings(),
 )
 
 @Serializable
@@ -185,6 +188,7 @@ data class DisplaySetting(
     val pasteLongTextThreshold: Int = 1000,
     val sendOnEnter: Boolean = false,
     val enableAutoScroll: Boolean = true,
+    val followReplyAfterSend: Boolean = false,
     val enableLatexRendering: Boolean = true,
     val enableQuoteHighlight: Boolean = false,
     val enableBlurEffect: Boolean = false,
@@ -196,6 +200,10 @@ data class DisplaySetting(
     val enableVolumeKeyScroll: Boolean = false,
     val volumeKeyScrollRatio: Float = 1.0f,
     val conversationSortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
+    val layoutOverride: String? = null,
+    // Legacy per-layout palette history; no longer drives today's global palette.
+    val layoutPalettes: Map<String, String> = emptyMap(),
+    val glassEffectType: BackgroundEffectType? = null,
 )
 
 @Serializable

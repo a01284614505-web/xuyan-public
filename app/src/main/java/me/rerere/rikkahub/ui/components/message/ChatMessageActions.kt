@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -42,6 +44,8 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Image03
+import me.rerere.rikkahub.ui.pages.chat.LocalChatImage
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Edit01
@@ -76,6 +80,7 @@ fun ColumnScope.ChatMessageActionButtons(
     onOpenActionSheet: () -> Unit,
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
+    showBranchSelector: Boolean = true,
 ) {
     val context = LocalContext.current
     val settings = LocalSettings.current
@@ -162,13 +167,17 @@ fun ColumnScope.ChatMessageActionButtons(
             }
         }
 
-        ChatMessageActionButton(
+        if (!showBranchSelector) {
+            IconButton(onClick = onOpenActionSheet, modifier = Modifier.size(48.dp)) {
+                Icon(HugeIcons.MoreVertical, stringResource(R.string.more_options))
+            }
+        } else ChatMessageActionButton(
             icon = HugeIcons.MoreVertical,
             contentDescription = stringResource(R.string.more_options),
             onClick = onOpenActionSheet,
         )
 
-        ChatMessageBranchSelector(
+        if (showBranchSelector) ChatMessageBranchSelector(
             node = node,
             onUpdate = onUpdate,
         )
@@ -266,6 +275,10 @@ fun ChatMessageActionsSheet(
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onWebViewPreview: () -> Unit,
+    storyReading: Boolean = false,
+    storyOpening: Boolean = false,
+    onToggleStoryReading: (() -> Unit)? = null,
+    onPreviewStoryVersions: (() -> Unit)? = null,
     onDismissRequest: () -> Unit
 ) {
     ModalBottomSheet(
@@ -275,7 +288,20 @@ fun ChatMessageActionsSheet(
         // WebView Preview (only show if message has text content)
         val hasTextContent = message.parts.filterIsInstance<UIMessagePart.Text>()
             .any { it.text.isNotBlank() }
+        val generateImage = LocalChatImage.current
         val actions = buildList {
+            onToggleStoryReading?.let { toggle ->
+                add(MessageSheetAction(HugeIcons.WebDesign01,
+                    if (storyReading) "切换为聊天布局" else "切换为阅读布局", onClick = toggle))
+            }
+            onPreviewStoryVersions?.let { preview ->
+                add(MessageSheetAction(HugeIcons.GitFork, if (storyOpening) "选择开场白" else "版本与拼稿", onClick = preview))
+            }
+            if (generateImage != null) {
+                add(MessageSheetAction(HugeIcons.Image03, stringResource(R.string.chat_image_generate), onClick = {
+                    generateImage(message, "")
+                }))
+            }
             add(MessageSheetAction(HugeIcons.TextSelection, stringResource(R.string.select_and_copy), onClick = onSelectAndCopy))
             if (hasTextContent) {
                 add(MessageSheetAction(HugeIcons.WebDesign01, stringResource(R.string.render_with_webview), onClick = onWebViewPreview))
@@ -301,6 +327,7 @@ fun ChatMessageActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

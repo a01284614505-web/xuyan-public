@@ -19,9 +19,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.sync.readBackupEntry
+import me.rerere.rikkahub.data.sync.validateBackupEntries
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.JsonInstantPretty
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -58,6 +59,7 @@ object ChatboxImporter {
         val counters = ImportCounters()
 
         ZipFile(file).use { zip ->
+            zip.validateBackupEntries()
             val manifest = zip.readJsonObject(MANIFEST_PATH, required = true)
                 ?: error("Invalid Chatbox backup: $MANIFEST_PATH not found")
             validateManifest(manifest)
@@ -69,19 +71,15 @@ object ChatboxImporter {
             val importedProviders = zip.readJsonObject(settingsPath, required = false)
                 ?.let(::parseProviders)
                 .orEmpty()
-                .distinctBy { it.id }
-                .filterNot { imported ->
-                    providers.any { existing ->
-                        existing.id != imported.id && providerIdentity(existing) == providerIdentity(imported)
-                    }
-                }
-            val allProviders = importedProviders + providers.filterNot { existing ->
-                importedProviders.any { it.id == existing.id }
-            }
+                .newProvidersFor(providers)
+            val allProviders = importedProviders + providers
 
-            val resourcesByStorageKey = buildMap {
+            val resourcesByStorageKey = buildMap<String, ResourceEntry> {
                 parseResources(manifest).forEach { resource ->
-                    resource.storageKeys.forEach { storageKey -> put(storageKey, resource) }
+                    resource.storageKeys.forEach { storageKey ->
+                        val prior = put(storageKey, resource)
+                        require(prior == null || prior == resource) { "Ambiguous Chatbox resource reference" }
+                    }
                 }
             }
             val savedResourceUrls = mutableMapOf<String, String>()
@@ -98,7 +96,7 @@ object ChatboxImporter {
                     failedResourcePaths += resource.path
                     return null
                 }
-                val bytes = zip.readEntryBytes(entry, MAX_IMAGE_ENTRY_SIZE)
+                val bytes = zip.readBackupEntry(entry, MAX_IMAGE_ENTRY_SIZE)
                 val url = saveImage(
                     ChatboxImageResource(
                         storageKey = storageKey,
@@ -115,7 +113,10 @@ object ChatboxImporter {
                 return url
             }
 
-            parseSessionEntries(manifest).forEach { sessionEntry ->
+            val sessions = parseSessionEntries(manifest)
+            require(sessions.isNotEmpty() || importedProviders.isNotEmpty()) { "No importable Chatbox data" }
+            val sessionIds = hashSetOf<String>()
+            sessions.forEach { sessionEntry ->
                 val session = zip.readJsonObject(sessionEntry.path, required = true)
                     ?: error("Invalid Chatbox backup: ${sessionEntry.path} not found")
                 val sessionId = session["id"]?.asString ?: sessionEntry.id
@@ -124,6 +125,7 @@ object ChatboxImporter {
                     return@forEach
                 }
 
+                require(sessionIds.add(sessionId)) { "Duplicate Chatbox session ID" }
                 val conversationId = stableUuid("chatbox:session:$sessionId")
                 if (!shouldImportConversation(conversationId)) return@forEach
 
@@ -294,6 +296,8 @@ object ChatboxImporter {
         var reachedConversationMessages = false
         val nodes = arrayListOf<MessageNode>()
 
+        val messageIds = hashSetOf<Uuid>()
+        val nodeIds = hashSetOf<Uuid>()
         rawMessages.forEachIndexed { index, message ->
             val role = message["role"]?.asString?.toMessageRole() ?: return@forEachIndexed
             if (role == MessageRole.SYSTEM && !reachedConversationMessages) {
@@ -351,13 +355,18 @@ object ChatboxImporter {
             }
             val distinctAlternatives = alternatives.distinctBy { it.id }
             if (distinctAlternatives.isEmpty()) return@forEachIndexed
+            require(distinctAlternatives.size == alternatives.size && alternatives.all { messageIds.add(it.id) }) {
+                "Duplicate Chatbox message ID"
+            }
             val selectedMessageId = mainMessage?.id
             selectedIndex = distinctAlternatives.indexOfFirst { it.id == selectedMessageId }
                 .takeIf { it >= 0 }
                 ?: 0
             val rawMessageId = message["id"]?.asString ?: "$sessionId:$index"
+            val nodeId = stableUuid("chatbox:node:$sessionId:$rawMessageId")
+            require(nodeIds.add(nodeId)) { "Duplicate Chatbox node ID" }
             nodes += MessageNode(
-                id = stableUuid("chatbox:node:$sessionId:$rawMessageId"),
+                id = nodeId,
                 messages = distinctAlternatives,
                 selectIndex = selectedIndex,
             )
@@ -444,7 +453,10 @@ object ChatboxImporter {
 
                 "tool-call" -> parseToolPart(part)?.let(parts::add)
                 "image" -> {
-                    val directUrl = part["url"]?.asString?.takeIf { it.isNotBlank() }
+                    // A foreign file/content URL must never acquire this app's read permissions.
+                    val directUrl = part["url"]?.asString?.takeIf {
+                        it.startsWith("https://", true) || it.startsWith("http://", true) || it.startsWith("data:image/", true)
+                    }
                     val storageKey = part["storageKey"]?.asString
                     val imageUrl = directUrl ?: storageKey?.let { resolveImage(it) }
                     if (imageUrl.isNullOrBlank()) {
@@ -486,7 +498,7 @@ object ChatboxImporter {
                         }
                     )
                 )
-            }.orEmpty(),
+            } ?: listOf(UIMessagePart.Text("Imported tool call without a recorded result. Outcome unknown.")),
         )
     }
 
@@ -591,7 +603,7 @@ object ChatboxImporter {
         }.toMap()
     }
 
-    private fun ZipFile.readJsonObject(path: String, required: Boolean): JsonObject? {
+    private suspend fun ZipFile.readJsonObject(path: String, required: Boolean): JsonObject? {
         require(isSafeArchivePath(path)) { "Invalid Chatbox backup entry path: $path" }
         val entry = getEntry(path)
         if (entry == null) {
@@ -601,27 +613,8 @@ object ChatboxImporter {
         require(!entry.isDirectory && entry.hasAllowedSize(MAX_JSON_ENTRY_SIZE)) {
             "Invalid Chatbox backup JSON entry: $path"
         }
-        val json = readEntryBytes(entry, MAX_JSON_ENTRY_SIZE).toString(StandardCharsets.UTF_8)
+        val json = readBackupEntry(entry, MAX_JSON_ENTRY_SIZE).decodeToString(throwOnInvalidSequence = true)
         return JsonInstant.parseToJsonElement(json).jsonObject
-    }
-
-    private fun ZipFile.readEntryBytes(entry: ZipEntry, maxSize: Long): ByteArray {
-        require(entry.hasAllowedSize(maxSize)) { "Chatbox backup entry is too large: ${entry.name}" }
-        val initialSize = entry.size.coerceAtMost(8192).toInt()
-        return getInputStream(entry).use { input ->
-            ByteArrayOutputStream(initialSize).use { output ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var totalBytes = 0L
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    totalBytes += count
-                    require(totalBytes <= maxSize) { "Chatbox backup entry is too large: ${entry.name}" }
-                    output.write(buffer, 0, count)
-                }
-                output.toByteArray()
-            }
-        }
     }
 
     private fun ZipEntry.hasAllowedSize(maxSize: Long): Boolean = size in 0..maxSize
@@ -665,14 +658,6 @@ object ChatboxImporter {
         "mistral" -> "Mistral"
         "perplexity" -> "Perplexity"
         else -> providerKey
-    }
-
-    private fun providerIdentity(provider: ProviderSetting): String = when (provider) {
-        is ProviderSetting.OpenAI -> "openai|${provider.baseUrl.trimEnd('/')}|${provider.apiKey}"
-        is ProviderSetting.Google -> "google|${provider.baseUrl.trimEnd('/')}|${provider.apiKey}"
-        is ProviderSetting.Claude -> "claude|${provider.baseUrl.trimEnd('/')}|${provider.apiKey}"
-        // 账号型提供商不会从外部导入，只按 id 区分
-        is ProviderSetting.Account -> "account|${provider.id}"
     }
 
     private fun ProviderSetting.providerTypeName(): String = when (this) {

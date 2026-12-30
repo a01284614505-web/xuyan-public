@@ -77,7 +77,7 @@ fun ChatMessageContextCheckpoint(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = stringResource(R.string.chat_page_compress_checkpoint_title),
+                text = stringResource(if (message.contextCheckpointStale) R.string.rp_stale_checkpoint_title else R.string.chat_page_compress_checkpoint_title),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -119,7 +119,7 @@ fun ChatMessageContextCheckpoint(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.chat_page_compress_checkpoint_hint),
+                        text = stringResource(if (message.contextCheckpointStale) R.string.rp_stale_checkpoint_hint else R.string.chat_page_compress_checkpoint_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

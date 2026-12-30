@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.rp
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** A conversation-owned snapshot. Importing never changes the provider or a shared assistant. */
 @Serializable
@@ -17,6 +18,17 @@ data class RpConfig(
     val requestBudgetOverride: Int? = null,
     // null inherits global strict/warning mode; false warns, true requests approval.
     val requestBudgetStrictOverride: Boolean? = null,
+    val responsesMergeSystems: Boolean = false,
+    // Explicit per-card, per-conversation opt-in; old snapshots never apply these prompts.
+    val useCardSystemPrompt: Boolean = false,
+    val useCardPostHistoryInstructions: Boolean = false,
+    @kotlinx.serialization.Transient internal val macroSeed: Int? = null,
+    @kotlinx.serialization.Transient internal val macroBaseline: Map<String, String>? = null,
+    @kotlinx.serialization.Transient internal val macroPickSeed: Int? = null,
+    @kotlinx.serialization.Transient internal val macroClockMillis: Long? = null,
+    @kotlinx.serialization.Transient internal val macroModelName: String? = null,
+    @kotlinx.serialization.Transient internal val macroSwipeCount: Int? = null,
+    @kotlinx.serialization.Transient internal val macroSwipeIndex: Int? = null,
 )
 
 @Serializable
@@ -50,6 +62,7 @@ data class RpEntry(
     val depth: Int = 4,
     val injectionOrder: Int = 100,
     val hasTriggers: Boolean = false,
+    val forbidOverrides: Boolean = false,
 )
 
 @Serializable
@@ -70,6 +83,13 @@ data class RpCharacterCard(
     val warnings: List<String> = emptyList(),
 ) {
     val openings: List<String> get() = listOf(firstMessage) + alternateGreetings
+
+    private fun cardPrompt(key: String): String =
+        (((source["data"] as? JsonObject) ?: source)[key] as? JsonPrimitive)
+            ?.takeIf { it.isString }?.content.orEmpty()
+
+    val systemPrompt: String get() = cardPrompt("system_prompt")
+    val postHistoryInstructions: String get() = cardPrompt("post_history_instructions")
 }
 
 /** A usable single-card layout, independent of third-party presets. */
@@ -84,6 +104,9 @@ fun RpConfig.withCard(value: RpCharacterCard): RpConfig = copy(
     card = value,
     profile = value.profile.copy(user = profile.user, persona = value.profile.persona.ifBlank { profile.persona }),
     openingIndex = value.openings.indexOfFirst { it.isNotBlank() }.coerceAtLeast(0),
+    useCardSystemPrompt = false,
+    useCardPostHistoryInstructions = false,
+    extensions = extensions.withPresetCards(value.source, sourceSlot = "card"),
 )
 
 /** Keep card indices (including blank entries) so selection is stable across preview and save. */

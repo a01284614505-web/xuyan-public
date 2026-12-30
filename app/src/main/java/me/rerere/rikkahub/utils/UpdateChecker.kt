@@ -22,19 +22,24 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
-import me.rerere.common.http.await
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.BuildConfig
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -95,6 +100,20 @@ internal fun publicReleaseAssetRequest(info: UpdateInfo, download: UpdateDownloa
         "Xuyan-RP-Play-${info.version}-${info.versionCode}-$it.apk"
     })
     return Request.Builder().url("https://github.com/${info.sourceRepository}/releases/download/${info.tag}/${download.name}").get().build()
+}
+
+/** Match exactly the official release tag/path and expected APK name before constructing a mirror URL. */
+internal fun matchesOfficialPublicAssetPath(path: String): Boolean {
+    val prefix = "/$XUYAN_PUBLIC_REPOSITORY/releases/download/"
+    if (!path.startsWith(prefix)) return false
+    val pieces = path.removePrefix(prefix).split('/')
+    if (pieces.size != 2) return false
+    val tag = tagPattern.matchEntire(pieces[0]) ?: return false
+    val version = tag.groupValues[1]
+    val code = tag.groupValues[2].toIntOrNull() ?: return false
+    return pieces[1] in listOf("arm64", "x86_64", "universal").map {
+        "Xuyan-RP-Play-$version-$code-$it.apk"
+    }
 }
 
 /** Separate update authorization: never reused by assistant tools, prompts or backup. */
@@ -185,7 +204,11 @@ data class UpdateInfo(
     val changelog: String,
     val downloads: List<UpdateDownload>,
     val sourceRepository: String = XUYAN_REPOSITORY,
+    val metadataRoute: UpdateRoute = UpdateRoute.DIRECT,
+    val metadataNotice: String? = null,
 )
+
+data class VerifiedUpdateFile(val file: File, val route: UpdateRoute, val notice: String? = null)
 
 /** Select only valid RP Play assets, comparing Android version codes (201 and 202 are both 3.3.1). */
 internal fun chooseUpdate(releases: List<GitHubRelease>, installed: Int, previews: Boolean, abis: List<String>): UpdateInfo? =
@@ -210,6 +233,18 @@ internal fun chooseUpdate(releases: List<GitHubRelease>, installed: Int, preview
             UpdateInfo(version, code, release.tag, release.prerelease, requireNotNull(release.publishedAt),
                 release.body.orEmpty().take(32_000), downloads)
         }.maxByOrNull { it.versionCode }
+
+/** The primary is authoritative for "no update"; a mirror miss is not proof nothing newer exists. */
+internal fun selectRoutedUpdate(
+    result: RoutedUpdate<List<GitHubRelease>>, config: UpdatePreferences, installed: Int, abis: List<String>,
+): UpdateInfo? {
+    val selected = chooseUpdate(result.value, installed, config.includePrerelease, abis)
+    if (selected == null && result.route == UpdateRoute.MIRROR) {
+        throw UpdateFailure(UpdateFailureKind.MIRROR_NO_MATCH, directFailure = result.directFailure, mirrorAttempted = true)
+    }
+    return selected?.copy(sourceRepository = config.repository, metadataRoute = result.route,
+        metadataNotice = result.directFailure?.let { "${it.message}已改用第三方镜像检查，信息可能有延迟。" })
+}
 
 /** Asset name is only a hint; check the actual archive's native library directories. */
 internal fun matchesReleaseAbi(file: File, name: String, deviceAbis: List<String>): Boolean {
@@ -270,6 +305,7 @@ data class UpdatePreferences(
     val revision: Long = 0,
     val requested: Boolean = false,
     val publicRepository: String? = null,
+    val usePublicMirror: Boolean = true,
 ) {
     val repository: String get() = publicRepository ?: XUYAN_REPOSITORY
     val releasePage: String get() = updateReleasePage(repository)
@@ -284,7 +320,10 @@ class UpdateChecker(
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(3, TimeUnit.MINUTES).build()
+        .callTimeout(3, TimeUnit.MINUTES).retryOnConnectionFailure(false).build()
+    // Metadata calls are small; do not wait for the APK timeout before trying the public fallback.
+    private val metadataClient = client.newBuilder().connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
     private val downloadMutex = Mutex()
     val supported: Boolean = BuildConfig.XUYAN_UPDATES_ENABLED && !BuildConfig.IS_PLAY_STORE &&
         BuildConfig.APPLICATION_ID == RP_PLAY_PACKAGE
@@ -301,6 +340,7 @@ class UpdateChecker(
         includePrerelease = prefs.getBoolean("preview", true),
         automatic = prefs.getBoolean("automatic", true),
         publicRepository = initialSource.publicRepository,
+        usePublicMirror = prefs.getBoolean("publicMirror", true),
     ))
     val preferences: StateFlow<UpdatePreferences> = _preferences
 
@@ -309,6 +349,14 @@ class UpdateChecker(
         UpdateCredential.save(context, token.trim())
         check(prefs.edit().remove("publicRepository").putBoolean("enabled", true).commit())
         publish(authorized = true, requested = true, publicRepository = null)
+    }
+
+    // Explicit shortcut only. Keep the encrypted credential until disconnect.
+    @Synchronized fun useOfficialPublicSource() {
+        check(supported)
+        check(prefs.edit().putString("publicRepository", XUYAN_PUBLIC_REPOSITORY)
+            .putBoolean("enabled", true).commit())
+        publish(authorized = true, requested = true, publicRepository = XUYAN_PUBLIC_REPOSITORY)
     }
 
     @Synchronized fun usePublicSource(repository: String) {
@@ -336,6 +384,11 @@ class UpdateChecker(
         publish(automatic = enable, requested = enable)
     }
 
+    @Synchronized fun setPublicMirror(enable: Boolean) {
+        prefs.edit().putBoolean("publicMirror", enable).apply()
+        publish(usePublicMirror = enable, requested = true)
+    }
+
     @Synchronized fun refresh() = publish(requested = true)
 
     /** Reserved entry point for a future trusted push adapter. A signal is only an invalidation hint. */
@@ -350,8 +403,10 @@ class UpdateChecker(
         automatic: Boolean = _preferences.value.automatic,
         requested: Boolean = false,
         publicRepository: String? = _preferences.value.publicRepository,
+        usePublicMirror: Boolean = _preferences.value.usePublicMirror,
     ) {
-        _preferences.value = UpdatePreferences(authorized, preview, automatic, _preferences.value.revision + 1, requested, publicRepository)
+        _preferences.value = UpdatePreferences(authorized, preview, automatic, _preferences.value.revision + 1,
+            requested, publicRepository, usePublicMirror)
     }
 
     val updateState: StateFlow<UiState<UpdateInfo?>> = preferences.flatMapLatest { config ->
@@ -366,6 +421,9 @@ class UpdateChecker(
                     emit(UiState.Success(fetchLatest(config)))
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: UpdateFailure) {
+                    // UpdateFailure is composed exclusively from fixed reasons and numeric HTTP status.
+                    emit(UiState.Error(e))
                 } catch (_: Exception) {
                     // Never pass exception text (possibly URLs or headers) into UI/logs.
                     emit(UiState.Error(IllegalStateException("无法检查续演更新，请核对网络及仓库读取权限。")))
@@ -386,76 +444,133 @@ class UpdateChecker(
 
     private suspend fun fetchLatest(config: UpdatePreferences): UpdateInfo? {
         val token = tokenFor(config)
-        val releases = mutableListOf<GitHubRelease>()
-        // Do not use /latest: it excludes preview builds and does not compare Android version codes.
-        for (page in 1..5) {
-            check(preferences.value.revision == config.revision)
-            val entries = client.newCall(request(config, "/releases?per_page=50&page=$page", token, "application/vnd.github+json"))
-                .await().use { response ->
-                    check(response.isSuccessful)
-                    val source = response.body.source()
-                    check(!source.request(MAX_METADATA + 1))
-                    json.decodeFromString<List<GitHubRelease>>(source.buffer.readUtf8())
+        val eligible = canUseUpdateMirror(config, token)
+        val result = withUpdateFallback<List<GitHubRelease>>(eligible, metadata = true) { route ->
+            // The deadline is for the whole listing (not five unbounded page requests).
+            val releases = withTimeoutOrNull(if (route == UpdateRoute.DIRECT) 12_000L else 25_000L) {
+                val all = mutableListOf<GitHubRelease>()
+                // Do not use /latest: it excludes preview builds and does not compare Android version codes.
+                for (page in 1..5) {
+                    checkCurrent(config, token)
+                    val direct = request(config, "/releases?per_page=50&page=$page", token, "application/vnd.github+json")
+                    val routed = if (route == UpdateRoute.MIRROR) officialMirrorRequest(direct) else direct
+                    val entries = metadataClient.newCall(routed).consumeUpdateResponse { response ->
+                        checkUpdateHttp(response)
+                        val source = response.body.source()
+                        if (source.request(MAX_METADATA + 1)) throw UpdateFailure(UpdateFailureKind.METADATA)
+                        try {
+                            json.decodeFromString<List<GitHubRelease>>(source.buffer.readUtf8()).also { entries ->
+                                if (entries.size > 50 || entries.any { it.tag.isBlank() }) {
+                                    throw UpdateFailure(UpdateFailureKind.METADATA)
+                                }
+                            }
+                        } catch (_: SerializationException) {
+                            throw UpdateFailure(UpdateFailureKind.METADATA)
+                        } catch (_: IllegalArgumentException) {
+                            throw UpdateFailure(UpdateFailureKind.METADATA)
+                        }
+                    }
+                    all += entries
+                    if (entries.size < 50) break
                 }
-            releases += entries
-            if (entries.size < 50) break
+                all
+            } ?: throw UpdateFailure(UpdateFailureKind.TIMEOUT)
+            checkCurrent(config, token)
+            releases
         }
-        check(preferences.value.revision == config.revision && tokenFor(config) == token)
-        return chooseUpdate(releases, BuildConfig.VERSION_CODE.toInt(), config.includePrerelease, Build.SUPPORTED_ABIS.toList())
-            ?.copy(sourceRepository = config.repository)
+        return selectRoutedUpdate(result, config, BuildConfig.VERSION_CODE.toInt(), Build.SUPPORTED_ABIS.toList())
+    }
+
+    private fun checkCurrent(config: UpdatePreferences, token: String?) {
+        if (preferences.value.revision != config.revision || tokenFor(config) != token) {
+            throw UpdateFailure(UpdateFailureKind.CHANGED)
+        }
+    }
+
+    private fun <T> storage(block: () -> T): T = try {
+        block()
+    } catch (_: IOException) {
+        throw UpdateFailure(UpdateFailureKind.STORAGE)
+    }
+
+    private fun consumeApk(response: Response, file: File, download: UpdateDownload) {
+        checkUpdateHttp(response)
+        val body = response.body
+        val size = body.contentLength()
+        if (size >= 0 && size != download.bytes) throw UpdateFailure(UpdateFailureKind.VERIFICATION)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        // Do not recreate a temp file after coroutine cancellation has removed it.
+        val output = storage { Files.newOutputStream(file.toPath(), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING) }
+        try {
+            body.byteStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    bytes += n
+                    if (bytes > download.bytes || bytes > MAX_APK) throw UpdateFailure(UpdateFailureKind.VERIFICATION)
+                    digest.update(buffer, 0, n)
+                    storage { output.write(buffer, 0, n) }
+                }
+            }
+        } finally {
+            storage { output.close() }
+        }
+        if (bytes != download.bytes || hex(digest.digest()) != download.sha256) {
+            throw UpdateFailure(UpdateFailureKind.VERIFICATION)
+        }
+    }
+
+    private suspend fun fetchApk(request: Request, file: File, download: UpdateDownload) {
+        val redirect = client.newCall(request).consumeUpdateResponse { response ->
+            if (response.code in setOf(301, 302, 303, 307, 308)) {
+                response.header("Location")?.let { location -> runCatching { location.toHttpUrl() }.getOrNull() }
+                    ?.takeIf(::safeReleaseRedirect) ?: throw UpdateFailure(UpdateFailureKind.REDIRECT)
+            } else {
+                consumeApk(response, file, download)
+                null
+            }
+        }
+        if (redirect != null) {
+            // Never forward PAT or mirror headers to a signed asset host. Only one validated HTTPS hop.
+            client.newCall(Request.Builder().url(redirect).get().build()).consumeUpdateResponse { response ->
+                if (response.code in setOf(301, 302, 303, 307, 308)) throw UpdateFailure(UpdateFailureKind.REDIRECT)
+                consumeApk(response, file, download)
+            }
+        }
     }
 
     /** Download only a current trusted metadata asset, verify digest, app id, version and installed signer. */
-    suspend fun downloadVerified(info: UpdateInfo, download: UpdateDownload): File = downloadMutex.withLock {
+    suspend fun downloadVerified(info: UpdateInfo, download: UpdateDownload): VerifiedUpdateFile = downloadMutex.withLock {
         withContext(Dispatchers.IO) {
             check(supported && info.versionCode > BuildConfig.VERSION_CODE.toInt())
             val config = preferences.value
             val token = tokenFor(config)
             check(info.sourceRepository == config.repository)
             val latest = fetchLatest(config)
-            check(latest != null && latest.tag == info.tag && latest.versionCode == info.versionCode && download in latest.downloads) {
-                "更新信息已改变，请重新检查"
-            }
+            if (latest == null || latest.tag != info.tag || latest.versionCode != info.versionCode ||
+                download !in latest.downloads) throw UpdateFailure(UpdateFailureKind.CHANGED)
             val dir = File(context.cacheDir, "verified-release").apply { mkdirs() }
             // Only strictly parsed names from the selected trusted release are accepted.
-            val file = File.createTempFile("xuyan-", ".apk", dir)
+            val file = storage { File.createTempFile("xuyan-", ".apk", dir) }
             try {
-                val assetRequest = if (config.publicRepository != null) publicReleaseAssetRequest(latest, download)
+                val direct = if (config.publicRepository != null) publicReleaseAssetRequest(latest, download)
                     else request(config, "/releases/assets/${download.assetId}", token, "application/octet-stream")
-                val first = client.newCall(assetRequest).await()
-                val response = if (first.code == 302 || first.code == 307) {
-                    val redirect = first.use { it.header("Location")?.let { location -> runCatching { location.toHttpUrl() }.getOrNull() } }
-                    check(redirect != null && safeReleaseRedirect(redirect))
-                    // Never forward OAuth/PAT authorization to the signed asset URL.
-                    client.newCall(Request.Builder().url(redirect).get().build()).await()
-                } else first
-                response.use {
-                    check(it.isSuccessful)
-                    val body = it.body
-                    val size = body.contentLength()
-                    check(size < 0 || size == download.bytes)
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var bytes = 0L
-                    body.byteStream().use { input ->
-                        file.outputStream().use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                bytes += n
-                                check(bytes <= download.bytes && bytes <= MAX_APK)
-                                digest.update(buffer, 0, n)
-                                output.write(buffer, 0, n)
-                            }
-                        }
+                val result = withUpdateFallback(canUseUpdateMirror(config, token), metadata = false) { route ->
+                    checkCurrent(config, token)
+                    fetchApk(if (route == UpdateRoute.MIRROR) officialMirrorRequest(direct) else direct, file, download)
+                    checkCurrent(config, token)
+                    if (!matchesReleaseAbi(file, download.name, Build.SUPPORTED_ABIS.toList())) {
+                        throw UpdateFailure(UpdateFailureKind.VERIFICATION)
                     }
-                    check(bytes == download.bytes && hex(digest.digest()) == download.sha256) { "APK 校验值不匹配" }
+                    try {
+                        verifyPackage(file, info.versionCode)
+                    } catch (_: Exception) {
+                        throw UpdateFailure(UpdateFailureKind.VERIFICATION)
+                    }
                 }
-                check(preferences.value.revision == config.revision && tokenFor(config) == token)
-                check(matchesReleaseAbi(file, download.name, Build.SUPPORTED_ABIS.toList())) { "APK 架构不匹配" }
-                verifyPackage(file, info.versionCode)
-                file
+                VerifiedUpdateFile(file, result.route, result.directFailure?.let { "${it.message}已改用第三方镜像下载。" })
             } catch (e: Throwable) {
                 file.delete()
                 throw e

@@ -150,6 +150,33 @@ class OperitImporterTest {
     }
 
     @Test
+    fun `mixed and misplaced JSON fail before storage callback and permit valid retry`() = runBlocking {
+        val file = temporaryFolder.newFile("mixed.json")
+        val valid = """{"archiveType":"operit_chat_archive","formatVersion":2,"chats":[{"id":"one","messages":[{"baseMessage":{"sender":"user","content":"hi","timestamp":1000}}]}]}"""
+        val wrong = listOf(
+            """{"name":"card","description":"CARD"}""",
+            """{"name":"preset","prompts":[{"identifier":"P"}]}""",
+            """{"display_name":"plugin","js":"index.js"}""",
+            valid.dropLast(1) + ""","name":"card","description":"CARD","prompts":[{"identifier":"P"}],"display_name":"plugin","js":"index.js"}""",
+        )
+        var checked = 0
+        var saved = 0
+        val assistant = Uuid.random()
+        suspend fun load() = OperitImporter.importFile(file, assistant,
+            shouldImportConversation = { checked++; true }, onConversation = { saved++; true })
+        wrong.forEach {
+            file.writeText(it)
+            assertTrue(runCatching { load() }.isFailure)
+            assertEquals(0, checked)
+            assertEquals(0, saved)
+        }
+        file.writeText(valid)
+        assertEquals(1, load().importedConversations)
+        assertEquals(1, checked)
+        assertEquals(1, saved)
+    }
+
+    @Test
     fun `native hidden placeholder and summary are never promoted to model roles`() = runBlocking {
         val file = temporaryFolder.newFile("hidden.json")
         file.writeText("""{"archiveType":"operit_chat_archive","formatVersion":2,"chats":[{"id":"hidden","messages":[

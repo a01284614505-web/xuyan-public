@@ -113,6 +113,29 @@ class GitHubPluginTest {
         assertNull(observed.get())
     }
 
+    @Test fun deniedExpiredAndReplacedCredentialsNeverReachTransportAndFreshApprovalWorks() = runBlocking {
+        var reads = 0
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            reads++
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"full_name":"owner/repo"}""".toResponseBody()).build()
+        }.build()
+        var permitted = false
+        var active: GitHubGrant? = grant
+        val plugin = GitHubReadPlugin(grant, GitHubReadClient(client), credential = { active }) { permitted }
+        val arg = Json.parseToJsonElement("""{"operation":"repo","repository":"owner/repo"}""")
+        assertTrue(plugin.execute(arg).contains("permission expired"))
+        permitted = true
+        active = null
+        assertTrue(plugin.execute(arg).contains("credential expired"))
+        active = grant.copy(id = "replacement", token = "different")
+        assertTrue(plugin.execute(arg).contains("credential expired"))
+        assertEquals(0, reads)
+        val fresh = GitHubReadPlugin(checkNotNull(active), GitHubReadClient(client)) { true }
+        assertTrue(fresh.execute(arg).contains("UNTRUSTED"))
+        assertEquals(1, reads)
+    }
+
     @Test fun rebindingRetainsRotatedAccessAndRefreshCredential() {
         val initial = grant.copy(oauthClientId = "Iv23TestApp", accessExpiresAt = 100,
             refreshToken = "old-refresh", refreshExpiresAt = 200)

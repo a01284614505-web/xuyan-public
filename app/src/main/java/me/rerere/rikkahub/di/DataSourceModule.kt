@@ -8,6 +8,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.HttpHeaders
 import io.pebbletemplates.pebble.PebbleEngine
 import kotlinx.coroutines.launch
+import kotlin.uuid.Uuid
 import kotlinx.serialization.json.Json
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.common.http.AcceptLanguageBuilder
@@ -53,7 +54,11 @@ import java.util.concurrent.atomic.AtomicReference
 
 val dataSourceModule = module {
     single {
-        SettingsStore(context = get(), scope = get())
+        SettingsStore(context = get(), scope = get(), loadLegacyProviderUsage = {
+            // The optional local lookup is invoked only after settings state is published.
+            val ids = get<AppDatabase>().usageRecordDao().getUsedProviderIds()
+            if (ids.any { it == null }) null else ids.map { Uuid.parse(checkNotNull(it)) }.toSet()
+        })
     }
 
     single {

@@ -180,7 +180,7 @@ class DeferredAttachmentContext(
                         if (hasImage) imagePagesRemaining -= 1
                         listOf(part.copy(output = part.output.take(2).mapNotNull { output ->
                             when (output) {
-                                is UIMessagePart.Text -> output.copy(text = output.text.take(MAX_RESPONSE_CODE_UNITS))
+                                is UIMessagePart.Text -> output.copy(text = output.text.attachmentPrefix(MAX_RESPONSE_CODE_UNITS))
                                 is UIMessagePart.Image -> {
                                     val file = managedFile(ref!!.candidate.url)
                                     // The output must resolve to this exact admitted image.
@@ -338,3 +338,9 @@ private fun PushbackReader.nextCodePoint(): Int? {
 }
 
 private fun File.attachmentUri(): String = URI("file", "", absolutePath, null).toASCIIString()
+
+/** Keep the UTF-16 cap without emitting half of a supplementary character. */
+internal fun String.attachmentPrefix(limit: Int): String {
+    val end = minOf(length, limit)
+    return substring(0, if (end > 0 && this[end - 1].isHighSurrogate()) end - 1 else end)
+}

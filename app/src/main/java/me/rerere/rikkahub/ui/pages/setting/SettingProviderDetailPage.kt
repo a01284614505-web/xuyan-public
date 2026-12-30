@@ -90,6 +90,8 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.supportsImageSize
+import me.rerere.ai.provider.editsViaImageGenerations
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.filterByKeywords
 import me.rerere.ai.provider.supportsQuota
@@ -654,6 +656,23 @@ private fun ModelSettingsForm(
                                 onModelChange(model.copy(type = it))
                             }
                         )
+
+                        if (model.type == ModelType.IMAGE && parentProvider is ProviderSetting.OpenAI) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.provider_image_size_supported), Modifier.weight(1f))
+                                Switch(
+                                    checked = parentProvider.supportsImageSize(model),
+                                    onCheckedChange = { onModelChange(model.copy(imageSizeSupported = it)) }
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.provider_image_edit_via_generations), Modifier.weight(1f))
+                                Switch(
+                                    checked = parentProvider.editsViaImageGenerations(model),
+                                    onCheckedChange = { onModelChange(model.copy(imageEditViaGenerations = it)) }
+                                )
+                            }
+                        }
 
                         ModelModalitySelector(
                             model = model,

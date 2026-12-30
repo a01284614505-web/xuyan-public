@@ -51,6 +51,9 @@ fun ExtensionsPage() {
             contentPadding = innerPadding + PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            item { TavernHelperPluginCard() }
+            item { DocumentPluginCard() }
+            item { ProviderTemplatePluginCard() }
             item {
                 val containerColor = MaterialTheme.colorScheme.primaryContainer
                 val contentColor = MaterialTheme.colorScheme.onPrimaryContainer

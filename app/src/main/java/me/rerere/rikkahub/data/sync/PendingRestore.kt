@@ -91,17 +91,24 @@ internal class PendingRestore(
         val paths = payload.walkTopDown().filter { it.isFile }.map {
             it.relativeTo(payload).invariantSeparatorsPath
         }.toList().sorted()
+        // Moving a directory into originals would discard its entire subtree on success.
         val entries = paths.map { path ->
-            RestoreEntry(path, install = true, hadOriginal = targetFile(path).exists())
+            RestoreEntry(path, install = true, hadOriginal = hasOriginalFile(path))
         }.toMutableList()
         if (paths.contains("database/${databaseFile.name}")) {
             // The new database is standalone. Keep the old DB's sidecars with the old DB only.
             for (suffix in listOf("-wal", "-shm", "-journal")) {
                 val path = "database/${databaseFile.name}$suffix"
-                entries.add(0, RestoreEntry(path, install = false, hadOriginal = targetFile(path).exists()))
+                entries.add(0, RestoreEntry(path, install = false, hadOriginal = hasOriginalFile(path)))
             }
         }
         return entries
+    }
+
+    private fun hasOriginalFile(path: String): Boolean {
+        val target = targetFile(path)
+        check(!target.exists() || target.isFile) { "Restore target is not a regular file: $path" }
+        return target.isFile
     }
 
     private fun rollback(entries: List<RestoreEntry>) {
@@ -137,7 +144,7 @@ internal class PendingRestore(
     companion object {
         fun resolveInside(root: File, relativePath: String): File {
             require(relativePath.isNotBlank() && !relativePath.startsWith('/') &&
-                '\\' !in relativePath && relativePath.split('/').none { it == ".." || it == "." }) {
+                '\\' !in relativePath && relativePath.split('/').none { it.isEmpty() || it == ".." || it == "." }) {
                 "Invalid backup file path: $relativePath"
             }
             val target = File(root, relativePath).canonicalFile

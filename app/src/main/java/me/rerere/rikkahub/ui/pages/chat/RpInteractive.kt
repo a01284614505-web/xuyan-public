@@ -1,21 +1,68 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import androidx.compose.ui.res.stringResource
+import me.rerere.rikkahub.R
 import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.util.Base64
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import me.rerere.rikkahub.data.rp.StAction
+import me.rerere.rikkahub.data.rp.StoryTap
 import me.rerere.rikkahub.data.rp.parseStAction
 
 internal data class InteractiveStory(val submit: ((StAction) -> Boolean)?)
 internal val LocalInteractiveStory = staticCompositionLocalOf<InteractiveStory?> { null }
+
+/** Only original, completed fences reach this selector; sanitized display rules never do. */
+@Composable
+internal fun RpOriginalHtmlCard(code: String, story: InteractiveStory, direct: Boolean, modifier: Modifier) {
+    // Merely enabling the conversation-wide setting does not execute an unknown script:
+    // the reader must open the isolated preview for this specific card.
+    var interactive by remember(code) { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth()) {
+        if (interactive) {
+            RpInteractive(code, story, Modifier.fillMaxWidth())
+        } else if (direct) {
+            Text("静态 HTML（脚本不会运行）", style = MaterialTheme.typography.labelSmall)
+            RpDirectMarkupCard(code, Modifier.fillMaxWidth())
+        } else {
+            Text("原始 HTML（未运行）", style = MaterialTheme.typography.labelSmall)
+            Text(code, style = MaterialTheme.typography.bodySmall, maxLines = 12)
+        }
+        TextButton(onClick = { interactive = !interactive }) {
+            Text(if (interactive) "关闭隔离互动" else "打开隔离互动预览")
+        }
+    }
+}
+
+/** No web content or slash command bridge. A user gesture is the only submission site. */
+@Composable
+internal fun NativeStoryChoices(options: List<String>, active: Boolean, source: kotlin.uuid.Uuid, send: (String) -> Boolean) {
+    val tap = remember(source, options, active) { StoryTap(options) }
+    var sent by remember(source, options, active) { mutableStateOf(false) }
+    if (!active || sent) {
+        Text(options.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    Text(stringResource(R.string.rp_native_send), style = MaterialTheme.typography.titleSmall)
+    options.forEach { option ->
+        FilledTonalButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { if (!sent) sent = tap.select(option, send) },
+        ) { Text(option, Modifier.fillMaxWidth()) }
+    }
+}
 
 // Only the outer shell can request a native action. The inner document has an opaque
 // origin, no same-origin grant, navigation permission, Android objects or network access.
@@ -51,12 +98,20 @@ internal fun RpInteractive(code: String, story: InteractiveStory, modifier: Modi
     var show by remember(code) { mutableStateOf(true) }
     var sent by remember(code) { mutableStateOf(false) }
     var error by remember(code) { mutableStateOf(false) }
+    var extended by remember(code) { mutableStateOf(false) }
+    var feedback by remember(code) { mutableStateOf("") }
+    val maxHeight = (LocalWindowInfo.current.containerDpSize.height * 0.76f).coerceAtLeast(240.dp)
     Column(modifier.fillMaxWidth()) {
+        Text(if (submit == null) "隔离互动 · 仅预览，当前不能提交剧情"
+            else "隔离互动 · 本地脚本，点选可提交剧情", style = MaterialTheme.typography.labelSmall)
         if (show && !error) key(code) {
             AndroidView(
-                modifier = Modifier.fillMaxWidth().height(360.dp),
+                modifier = Modifier.fillMaxWidth().height(if (extended) maxHeight else minOf(360.dp, maxHeight)),
                 factory = { context ->
-                    WebView(context).apply {
+                    val holder = FrameLayout(context)
+                    val webView = WebView(context)
+                    holder.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    webView.apply {
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         settings.blockNetworkLoads = true
@@ -66,11 +121,38 @@ internal fun RpInteractive(code: String, story: InteractiveStory, modifier: Modi
                         settings.setGeolocationEnabled(false)
                         var lastTap = -1L
                         var pending: StAction.Send? = null
-                        setOnTouchListener { _, event ->
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN) lastTap = -1L
-                            if (event.actionMasked == MotionEvent.ACTION_UP) {
-                                lastTap = SystemClock.elapsedRealtime()
-                                pending = null
+                        var downX = 0f
+                        var downY = 0f
+                        var previousY = 0f
+                        var moved = false
+                        val slop = ViewConfiguration.get(context).scaledTouchSlop
+                        setOnTouchListener { v, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    downX = event.x; downY = event.y; previousY = event.y
+                                    moved = false; lastTap = -1L; pending = null
+                                    if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
+                                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    }
+                                }
+                                MotionEvent.ACTION_MOVE -> {
+                                    if (kotlin.math.abs(event.x - downX) > slop || kotlin.math.abs(event.y - downY) > slop) moved = true
+                                    val direction = if (event.y < previousY) 1 else -1
+                                    previousY = event.y
+                                    if (moved) v.parent?.requestDisallowInterceptTouchEvent(v.canScrollVertically(direction))
+                                }
+                                MotionEvent.ACTION_POINTER_DOWN -> { moved = true; lastTap = -1L; pending = null }
+                                MotionEvent.ACTION_UP -> {
+                                    val releasedOutsideSlop = kotlin.math.abs(event.x - downX) > slop ||
+                                        kotlin.math.abs(event.y - downY) > slop
+                                    lastTap = if (moved || releasedOutsideSlop) -1L else SystemClock.elapsedRealtime()
+                                    pending = null
+                                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+                                MotionEvent.ACTION_CANCEL -> {
+                                    moved = true; lastTap = -1L; pending = null
+                                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
                             }
                             false
                         }
@@ -80,6 +162,10 @@ internal fun RpInteractive(code: String, story: InteractiveStory, modifier: Modi
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
                                 WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
                             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                if (view.parent === holder) {
+                                    holder.removeView(view)
+                                    runCatching { view.destroy() }
+                                }
                                 error = true
                                 return true
                             }
@@ -88,39 +174,54 @@ internal fun RpInteractive(code: String, story: InteractiveStory, modifier: Modi
                             override fun onJsPrompt(view: WebView, url: String, message: String,
                                 defaultValue: String?, result: JsPromptResult): Boolean {
                                 result.confirm("")
-                                if (sent || submit == null || message != "story" || lastTap < 0 ||
+                                if (sent || submit == null || url != "https://rp.invalid/" || message != "story" || lastTap < 0 ||
                                     SystemClock.elapsedRealtime() - lastTap !in 0L..2500L) return true
                                 when (val action = parseStAction(defaultValue.orEmpty())) {
                                     is StAction.Draft -> {
                                         pending = null
                                         lastTap = -1L
-                                        submit?.invoke(action)
+                                        feedback = if (submit?.invoke(action) == true) "已填入输入框" else "当前无法填入输入框"
                                     }
-                                    is StAction.Send -> pending = action
+                                    is StAction.Send -> {
+                                        pending = action
+                                        feedback = "等待同一次点击的续写指令"
+                                    }
                                     StAction.Trigger -> pending?.let {
                                         pending = null
                                         lastTap = -1L
                                         sent = submit?.invoke(it) == true
+                                        if (!sent) feedback = "当前剧情已变化，未提交"
                                     }
-                                    null -> pending = null
+                                    null -> {
+                                        pending = null
+                                        feedback = "不支持此指令；请使用原生剧情选项或输入框"
+                                    }
                                 }
                                 return true
                             }
                         }
                         loadDataWithBaseURL("https://rp.invalid/", shell(code), "text/html", "utf-8", null)
                     }
+                    holder
                 },
                 onReset = null,
-                onRelease = { view ->
-                    view.stopLoading()
-                    view.webChromeClient = null
-                    view.destroy()
+                onRelease = { holder ->
+                    (holder.getChildAt(0) as? WebView)?.let { view ->
+                        holder.removeView(view)
+                        runCatching { view.stopLoading() }
+                        view.webChromeClient = null
+                        runCatching { view.destroy() }
+                    }
                 },
             )
         } else {
             Text(code, style = MaterialTheme.typography.bodySmall)
         }
         if (sent) Text("已选定剧情走向", style = MaterialTheme.typography.labelMedium)
-        if (!error) TextButton(onClick = { show = !show }) { Text(if (show) "查看原文" else "互动预览") }
+        if (feedback.isNotEmpty()) Text(feedback, style = MaterialTheme.typography.bodySmall)
+        if (!error) Row {
+            TextButton(onClick = { show = !show }) { Text(if (show) "查看原文" else "互动预览") }
+            if (show) TextButton(onClick = { extended = !extended }) { Text(if (extended) "收起" else "展开阅读") }
+        }
     }
 }

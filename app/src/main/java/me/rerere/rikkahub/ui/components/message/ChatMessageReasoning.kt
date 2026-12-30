@@ -201,17 +201,21 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     collapsedAdaptiveWidth: Boolean = false,
 ) {
     val (state, loading) = rememberReasoningState(reasoning)
+    val malformedTransport = reasoning.metadata?.containsKey(
+        me.rerere.rikkahub.data.ai.transformers.MALFORMED_THINK_TAG
+    ) == true
     val showThinking = LocalSettings.current.displaySetting.showThinkingContent
     val isSummary = reasoning.reasoningType == ReasoningType.SUMMARY_TEXT
     val labelMode = reasoningLabelMode(reasoning.reasoningType, state.expandState, showThinking)
-    val thinkingTitle = if (isSummary) null else reasoning.reasoning.extractThinkingTitle()
+    val thinkingTitle = if (isSummary || malformedTransport) null else reasoning.reasoning.extractThinkingTitle()
     val showThinkingTitle = loading && thinkingTitle != null
     val chatFontFamily = LocalTextStyle.current.fontFamily
 
     ControlledChainOfThoughtStep(
-        expanded = state.expandState == ReasoningCardState.Expanded,
+        expanded = !malformedTransport && state.expandState == ReasoningCardState.Expanded,
         onExpandedChange = {
-            if (isSummary && !it && !showThinking) {
+            if (malformedTransport) Unit
+            else if (isSummary && !it && !showThinking) {
                 state.expandState = ReasoningCardState.Collapsed
             } else {
                 state.onExpandedChange(it, loading)
@@ -226,7 +230,9 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             )
         },
         label = {
-            if (labelMode == ReasoningLabelMode.SummaryPreview) {
+            if (malformedTransport) {
+                Text("推理标签不完整，已与正文隔离", style = MaterialTheme.typography.titleSmall)
+            } else if (labelMode == ReasoningLabelMode.SummaryPreview) {
                 SummaryPreviewLabel(reasoning, assistant, loading)
             } else if (labelMode == ReasoningLabelMode.SummaryHidden) {
                 Text(
@@ -259,10 +265,10 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             }
         },
         collapsedAdaptiveWidth = collapsedAdaptiveWidth && labelMode != ReasoningLabelMode.SummaryPreview,
-        contentVisible = if (isSummary) state.expandState == ReasoningCardState.Expanded
-            else state.expandState != ReasoningCardState.Collapsed,
+        contentVisible = !malformedTransport && (if (isSummary) state.expandState == ReasoningCardState.Expanded
+            else state.expandState != ReasoningCardState.Collapsed),
         content = {
-            ReasoningContent(
+            if (!malformedTransport) ReasoningContent(
                 reasoning = reasoning,
                 assistant = assistant,
                 expandState = state.expandState,

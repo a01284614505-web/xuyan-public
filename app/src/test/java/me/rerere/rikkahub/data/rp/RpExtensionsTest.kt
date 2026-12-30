@@ -25,7 +25,7 @@ class RpExtensionsTest {
 
     @Test fun independentBookDoesNotSilentlyIgnoreUnsupportedStrategies() {
         val result = WorldImporter.parse(obj("""{"entries":{"0":{"key":["雨"],"content":"雨声","position":0,"disable":false},
-            "1":{"content":"不能误发","constant":true,"probability":33}}}"""), "test")
+            "1":{"content":"不能误发","constant":true,"probability":33,"vectorized":true}}}"""), "test")
         assertTrue(result.book.rows.single().before)
         assertEquals(1, result.skipped.size)
     }

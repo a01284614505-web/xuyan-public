@@ -21,3 +21,8 @@ This repository is an independent public distribution of Xuyan RP Play 204, deri
 最终 OpenAI 解码器与离线重放测试一致；公开合成协议夹具 12/12 回放通过，无需替换。未将实际服务记录及个人预设、账户资料、签名私钥、私库访问凭据纳入公开仓库。14 模块 JVM 共 1546 项（1544 通过、0 失败及错误、2 既有缺样本跳过），SQLite/schema 检查、Android instrumentation 源码编译与 APK 验签均通过。完整 JVM 及构建校验结果见 [205 对应源码](../third_party/CORRESPONDING-SOURCE-205.md)。205 私库与公开发行使用相同原签名 APK；校验值以 [205 Release](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) 为准。旧版使用者可在设置中手动选择公开源，205 的新安装采用更新源默认设置；已明确选择的来源及开关保留。
 
 205 extends the clean public 204 snapshot without importing private history. Its exact build baseline is given above; corresponding runtime inputs match the build source, while public-specific README, notices, synthetic fixtures and the archived CI remain separate. The existing 12 synthetic replay cases pass the final decoder version without changes. See the 205 corresponding-source notice and public Release for exact hashes and validation boundaries. No real-device or paid-provider validation is claimed.
+
+
+## 续演 4.0 Beta 1 (207) · 历史测试版 公开发行
+
+公开标签 `rp-play-v4.0.0-207-beta.1-test` 对应原构建 SHA `06d43e52177096d7a51cd9accf7d1270eeb38dfc`。本条为历史预发行，不改变 205 稳定版本；精确运行/构建路径按原 blob 同步（不移植私有 Git 历史），保留既有公开合成测试夹具并排除生成缓存/私人记录。APK SHA-256、验收边界与许可证见 [对应源码](../third_party/CORRESPONDING-SOURCE-207.md)。
