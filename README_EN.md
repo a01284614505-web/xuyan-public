@@ -29,7 +29,7 @@ Features below describe the 208 worldbook hotfix test build.
 - **Independent stories:** configure characters, presets, worldbooks and RP per conversation; change characters while keeping a preset, or start a separate save with the same settings.
 - **Character library:** SillyTavern PNG/JSON imports, batch import, search, favorites, tags, previews, alternate greetings and character portraits.
 - **Presets and lore:** Chat Completion presets with ordered and depth-based prompts, supported persistent macros, worldbook triggers, constant entries, recursion, scan depth, budget and request preview.
-- **Styling and interactive stories:** editable regex, static HTML/CSS/SVG, compatible TavernHelper scripts, selected MVU/JSONPatch and Zod interfaces, choices and story state.
+- **Styling and interactive stories:** imported regex rules with toggles and ordering, static HTML/CSS/SVG, compatible TavernHelper scripts, selected MVU/JSONPatch and Zod interfaces, choices and story state.
 - **Long-form creation:** out-of-character discussion, selected content returned to the story, manuscript reading, regeneration, separate branches and state restoration.
 
 ### Chat and companionship
