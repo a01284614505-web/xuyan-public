@@ -354,6 +354,43 @@ class RpWorldTest {
         assertTrue(recovered.warnings.any { "展开超过 32000" in it && "未发送" in it })
     }
 
+    @Test fun editorWindowReservesOnlyTheEffectiveOutputLimit() {
+        // RpEditor computes this before a book has even been selected.
+        val empty = RpConfig()
+        assertEquals(9000, empty.worldInputWindow(10000, null))
+        assertEquals(null, empty.worldInputWindow(null, 500))
+        assertEquals(null, empty.worldInputWindow(1, null))
+        assertEquals(1, empty.worldInputWindow(128, 1000))
+        val preset = RpPreset(emptyList(), emptyList(),
+            source = JsonObject(mapOf("openai_max_tokens" to JsonPrimitive(1200))))
+        val draft = empty.copy(preset = preset, extensions = RpExtensions(presetSampling = true))
+        assertEquals(8000, draft.worldInputWindow(10000, 2000))
+        val active = draft.copy(enabled = true)
+        assertEquals(8800, active.worldInputWindow(10000, null))
+        assertEquals(8800, active.worldInputWindow(10000, 2000))
+        assertEquals(9500, active.worldInputWindow(10000, 500))
+        assertEquals(8000, active.copy(extensions = RpExtensions()).worldInputWindow(10000, 2000))
+        assertEquals(null, active.worldInputWindow(null, 500))
+    }
+
+    @Test fun previewAndRequestUseTheSameWindowForCyclicAndDeepBooks() = runBlocking {
+        val book = parse("""{"recursive_scanning":true,"max_recursion_steps":10000,"entries":[
+            {"keys":["alpha"],"content":"beta"},
+            {"keys":["beta"],"content":"alpha"},
+            {"keys":["alpha"],"content":"far","position":4,"depth":10000}
+        ]}""").book.copy(budgetMode = WorldBudgetMode.CONTEXT_PERCENT, contextPercent = 25)
+        val draft = RpConfig(enabled = true, world = book)
+        val window = draft.worldInputWindow(10000, 2000)
+        val preview = checkNotNull(book.activationBudget(window))
+        assertEquals(2000, preview.tokens)
+        val report = assembleRpRequest(draft, listOf(UIMessage.user("alpha")), worldContextTokens = window)
+        assertEquals(preview, report.worldBudget?.budget)
+        assertEquals(2, report.worldBudget?.activeEntries)
+        assertEquals(1, report.messages.count { it.toText() == "beta" })
+        assertTrue(report.messages.none { it.toText() == "far" })
+        assertEquals(3, book.rows.size)
+    }
+
     @Test fun newBudgetModesUseModelInputWindowRatherThanLegacyCharacterCap() = runBlocking {
         val input = UIMessage.user("story")
         val row = WorldRow("long", "字".repeat(5000), emptyList(), true, true, false)
@@ -364,7 +401,7 @@ class RpWorldTest {
         assertEquals(991808, worldInputWindow(1000000, null))
         val fixed = legacy.copy(budgetMode = WorldBudgetMode.FIXED_TOKENS, tokenBudget = 6000)
         val cfg = RpConfig(enabled = true, world = fixed)
-        val active = assembleRpRequest(cfg, listOf(input), worldContextTokens = worldInputWindow(10000, 1000))
+        val active = assembleRpRequest(cfg, listOf(input), worldContextTokens = cfg.worldInputWindow(10000, 1000))
         assertEquals(1, active.worldBudget?.activeEntries)
         assertEquals(5000, active.worldBudget?.estimatedTokensUsed)
         assertEquals(6000, active.worldBudget?.budget?.tokens)

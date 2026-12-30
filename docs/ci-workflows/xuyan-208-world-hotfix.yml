@@ -1,0 +1,110 @@
+# Archived original build/test recipe. Inert documentation; not an executable public workflow.
+# Saved signing variables are placeholders and no signing material is included.
+name: Xuyan 208 worldbook hotfix (private ARM64)
+on:
+  push:
+    branches: ['build/208-world-hotfix-arm64']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: xuyan-208-world-hotfix
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'OWNER/PRIVATE-BUILD' && github.ref == 'refs/heads/build/208-world-hotfix-arm64'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare SDK (same versions as RP Play 200)
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "build-tools;37.0.0" "platform-tools" "cmake;3.22.1" "ndk;28.2.13676358"
+          chmod +x gradlew
+          nproc; free -h; df -h /
+      - name: Verify exact hotfix source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "da0c14053a249aa067a7572e2071307d8c1b0bde"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/xuyan-208-world-hotfix.yml"
+          echo "PR #16 targeted tests 30/30: https://github.com/OWNER/PRIVATE-BUILD/actions/runs/52713392123"
+      - name: Prepare signing material
+        env:
+          XYUAN_KEYSTORE_B64: ${{ secrets.XYUAN_KEYSTORE_B64 }}
+          XYUAN_KEYSTORE_PASS: ${{ secrets.XYUAN_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          test -n "$XYUAN_KEYSTORE_B64"
+          test -n "$XYUAN_KEYSTORE_PASS"
+          echo "$XYUAN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xuyan.jks"
+          echo "XYUAN_STORE_FILE=$RUNNER_TEMP/xuyan.jks" >> "$GITHUB_ENV"
+          echo "XYUAN_STORE_PASSWORD=$XYUAN_KEYSTORE_PASS" >> "$GITHUB_ENV"
+          echo "XYUAN_KEY_ALIAS=xuyan" >> "$GITHUB_ENV"
+          echo "XYUAN_KEY_PASSWORD=$XYUAN_KEYSTORE_PASS" >> "$GITHUB_ENV"
+      - name: Build signed GitHub release APK
+        id: build
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          (while sleep 30; do date -u; free -h; df -h /; done) &
+          mon=$!
+          trap 'kill "$mon" 2>/dev/null || true' EXIT
+          ./gradlew --no-daemon --no-configuration-cache --max-workers=1 \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process -PxuyanAppId=app.xuyan.rpplay1 :app:assembleGithubRelease
+          cp app/build/outputs/apk/github/release/*arm64-v8a*.apk out/Xuyan-RP-Play-4.0.0-208-world-hotfix-arm64.apk
+      - name: Verify app identity, version and signature
+        run: |
+          set -euo pipefail
+          BT="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/37.0.0"
+          for f in out/*.apk; do
+            BADGING=$("$BT/aapt2" dump badging "$f")
+            grep -m1 "^package: name='app.xuyan.rpplay1' versionCode='208'" <<< "$BADGING"
+            grep -F "application-label:'续演'" <<< "$BADGING"
+            grep -F "versionName='4.0.0-beta.2'" <<< "$BADGING"
+            case "$f" in
+              *-arm64.apk) grep -Fx "native-code: 'arm64-v8a'" <<< "$BADGING" ;;
+              *-universal.apk) grep -E "^native-code:.*'arm64-v8a'" <<< "$BADGING"; grep -E "^native-code:.*'x86_64'" <<< "$BADGING" ;;
+              *) echo "Unexpected APK: $f"; exit 1 ;;
+            esac
+            python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None' "$f"
+            SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+            if MIN_SDK=$("$SDK/cmdline-tools/latest/bin/apkanalyzer" manifest min-sdk "$f"); then
+              test "$(printf '%s' "$MIN_SDK" | tr -d '[:space:]')" = 26
+              echo "minSdk: 26"
+            else
+              # aapt2 v37 uses minSdkVersion on some builds; older versions use sdkVersion.
+              grep -Ei "^(minSdkVersion|sdkVersion):'26'[[:space:]]*$" <<< "$BADGING"
+            fi
+            CERTS=$("$BT/apksigner" verify --print-certs "$f")
+            grep -F 'certificate SHA-256 digest: a600e3079d136b494f3a15c247c4ae390956563c867487355fa9e3c77ff1a805' <<< "$CERTS"
+          done
+          git diff --exit-code -- app/schemas
+          (cd out && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Save verified ARM64 hotfix to a separate private draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "OWNER/PRIVATE-BUILD"
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = "true"
+          tag="rp-play-v4.0.0-208-world-hotfix-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf '%s\n' '208 世界书闪退修复：修正输入窗口计算无限递归。仅供私有测试；保留原签名、包名和版本号。' 'PR #16 专项测试 30/30 已通过；本次仅构建、核对签名及 APK 完整性，未重复全量测试，未真机复测。安装前备份聊天数据。' 'Source: da0c14053a249aa067a7572e2071307d8c1b0bde' > /tmp/hotfix-notes.md
+          gh release create "$tag" out/*.apk out/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Xuyan 4.0 Beta 2 (208) - worldbook hotfix" --notes-file /tmp/hotfix-notes.md
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets,url > /tmp/hotfix-meta.json
+          jq -e '.isDraft and .isPrerelease and ([.assets[].name] | sort == ["SHA256SUMS.txt","Xuyan-RP-Play-4.0.0-208-world-hotfix-arm64.apk"])' /tmp/hotfix-meta.json
+          jq '{url,assets:[.assets[]|{name,size}]}' /tmp/hotfix-meta.json
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/xuyan.jks"

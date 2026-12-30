@@ -73,7 +73,8 @@ internal fun worldInputWindow(contextLength: Int?, maxOutputTokens: Int?): Int? 
 internal fun RpConfig.worldInputWindow(contextLength: Int?, assistantMaxTokens: Int?): Int? {
     val chosen = if (enabled && extensions.presetSampling) preset?.sampling()?.maxTokens else null
     val output = chosen?.let { minOf(it, assistantMaxTokens ?: it) } ?: assistantMaxTokens
-    return worldInputWindow(contextLength, output)
+    // Qualify the non-extension function: an unqualified call resolves to this implicit receiver.
+    return me.rerere.rikkahub.data.rp.worldInputWindow(contextLength, maxOutputTokens = output)
 }
 
 internal fun RpWorld.activationBudget(modelInputWindow: Int?): WorldActivationBudget? {
