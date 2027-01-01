@@ -1,150 +1,100 @@
 # 續演 · Xuyan RP Play
 
-**讓對話不止於一問一答。**
+基於 [RikkaHub](https://github.com/rikkahub/rikkahub) 3.3.1 獨立開發的原生 Android AI 用戶端，結合日常對話、酒館角色扮演、長期記憶、主動陪伴與多 Agent 協作，可自選模型服務。
 
-面向日常 AI 對話、陪伴、沉浸式角色扮演、長篇創作與 Agent 工作流程的原生 Android 用戶端。自由選擇模型、設定助手與角色，建立可以自然延續的對話空間。
-
-[简体中文](README.md) · [English](README_EN.md) · [版本記錄與下載](https://github.com/a01284614505-web/xuyan-public/releases)
-
-續演基於 [RikkaHub](https://github.com/rikkahub/rikkahub) 3.3.1 獨立開發，感謝原專案及其貢獻者。
-
-## 下載與安裝
-
-| 發佈渠道 | 版本 | 下載 |
-| --- | --- | --- |
-| 穩定版 | 3.3.1 (205) · 2026-12-26 | [下載](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) |
-| 最新測試版 | 4.0 Beta 2 (208) · 世界書熱修 · 2026-12-30 | [ARM64 下載](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v4.0.0-208-beta.2-world-hotfix-test) |
-
-- 支援 Android 8.0 以上。大多數手機請選擇 ARM64；Universal 包含 ARM64 及 x86_64。
-- 透過 GitHub Release 發佈，請確保網路可連線至 GitHub 及附件下載網域。
-- 升級前先匯出備份，再覆蓋安裝相同套件及簽章的續演 RP Play（`app.xuyan.rpplay1`）；可使用 `SHA256SUMS.txt` 驗證安裝包。
-- 應用更新入口：「設定 → 關於 → 續演應用更新」。205 預設採用公開更新源；舊版或曾手動設定更新源的使用者可選擇 `a01284614505-web/xuyan-public`。
+[快速上手](docs/quick-start-zh-tw.md) · [简体中文](README.md) · [English](README_EN.md) · [版本下載](https://github.com/a01284614505-web/xuyan-public/releases)
 
 ## 功能介紹
 
-以下功能以 208 世界書熱修測試版為準。
+以下以最新公開測試版 **4.0 Beta 2（208，世界書熱修）** 為參考。
 
-### 角色扮演與創作
+### 日常多模型聊天
 
-- 每個對話皆可獨立設定角色、預設、世界書與 RP 開關；保留預設更換角色，或以同一配置建立獨立故事存檔。
-- 支援 SillyTavern PNG/JSON 角色卡、批次匯入、搜尋、收藏、標籤、預覽、替代開場及角色立繪。
-- 支援 Chat Completion 預設、提示詞順序與深度、部分跨輪巨集，以及世界書觸發詞、常駐、遞迴、掃描深度及預算，並可預覽實際請求。
-- 支援匯入、啟停及排序正規規則、靜態 HTML/CSS/SVG 排版、酒館助手相容指令碼、部分 MVU/JSONPatch 與 Zod 介面，以及互動劇情選項和變數狀態。
-- 支援場外討論、選取討論內容回到故事、拼稿閱讀、重新生成及獨立故事分支。
+- **自選模型**：支援 OpenAI 相容、Anthropic 與 Gemini 等模型服務，助手可獨立設定模型及參數。
+- **即時交流**：支援連續回覆、即時插話、引用回覆、獨立停止及草稿復原。
+- **對話管理**：支援訊息版本收藏、歷史回顧、上下文預算及攜帶摘要的新分支。
 
-### 對話與陪伴
+### RP 角色扮演與創作
 
-- 助手級連續回覆、即時插話、引用回覆、獨立停止、草稿恢復及訊息版本收藏。
-- 長期記憶分類、來源追蹤、記憶圖譜、混合檢索、鎖定與遺忘、Dreaming 整理及助手級記憶匯入匯出。
-- 專屬陪伴助手可根據授權對話中的事件主動聯絡；支援判斷模型、表達模型、勿擾、頻率及背景任務設定。
-- 支援公開思考摘要滾動顯示、歷史回讀及僅攜帶壓縮摘要建立分支。
+- **獨立故事**：每個對話獨立管理角色、預設、世界書及 RP 狀態，支援保留預設換角色與獨立開檔。
+- **角色卡庫**：支援 SillyTavern PNG/JSON 角色卡批次匯入、預覽、搜尋、收藏、標籤、備選開場與角色立繪。
+- **酒館預設與世界書**：支援 Chat Completion 預設、提示詞角色與深度順序、部分巨集和變數、世界書常駐／關鍵字／遞迴觸發及請求預覽。
+- **美化與互動**：支援正規表示式美化、靜態 HTML/CSS/SVG、部分酒館助手腳本、MVU/JSONPatch 及互動劇情狀態列。
+- **長篇創作**：支援場外討論、內容回填、手稿閱讀、故事分支與狀態復原。
 
-### Agent 與工作區
+### 陪伴與記憶
 
-- 多 Agent 協作、獨立任務、成員模型選擇、平行處理、依賴關係、進度及成果彙整。
-- 長工具資料庫、搜尋結果分頁、附件按需讀取、上下文預算及跨對話審批。
-- Markdown 筆記本、本機草稿、離線快取、工作區檔案及創造模式。
-- GitHub 唯讀外掛支援裝置碼登入、選擇授權倉庫和手動 Token。
-- 支援 Operit 對話匯入、PDF/DOCX/Markdown/TXT 文字擷取及文件轉換，以及選用視覺 OCR。
+- **長期記憶**：分類儲存、原文溯源、關係圖譜、關鍵字與本地語意混合檢索，以及記憶鎖定、遺忘和匯入匯出。
+- **Dreaming**：支援記憶整理草稿、來源驗證與獨立陪伴手記。
+- **主動陪伴**：專屬助手可依授權對話主動聯繫，支援獨立判斷／表達模型、勿擾時段、頻率與背景任務紀錄。
 
-### 介面與閱讀
+### 開發 Agent 與工作區
 
-- 原版、書頁、玻璃三種布局，配色獨立設定，支援自訂桌布及文字對比。
-- 改善懸浮工具列、自動伸縮輸入框、窄螢幕布局與 RP 設定。
-- 支援 GitHub Alert、Obsidian Callout、VuePress 容器、摺疊區塊、註腳；BetterText 更新至 v0.1.8。
+- **多 Agent 協作**：任務可分配給不同成員，支援獨立上下文、模型路由、平行作業、依賴與結果彙整。
+- **工具與工作區**：支援 MCP、Skills、工作區檔案存取、Markdown 筆記本、本地草稿及創作模式。
+- **工具資料庫**：支援工具結果持久儲存、分頁讀取、按需展開附件及請求預算管理。
+- **GitHub 助手**：支援裝置授權、指定儲存庫與唯讀存取，也可使用自有 Token。
+
+### 行動閱讀與媒體
+
+- **介面個人化**：原版、書頁和玻璃三種版面獨立搭配配色與桌布，改善窄螢幕版面及輸入欄。
+- **閱讀排版**：BetterText v0.1.8 擴充 Markdown 摺疊、註腳、GitHub Alert、Obsidian Callout 與 VuePress 容器。
+- **媒體創作**：支援透過相容服務產生圖片和影片，並提供語音服務、文件擷取與轉換及選用視覺 OCR。
+- **歷史遷移**：支援 Operit 原生聊天紀錄匯入、備份與復原。
 
 ## 最近更新
 
-### 4.0 Beta 2 (208) · 2026-12-30
+### 4.0 Beta 2（208） · 2026-12-30
 
-- 改善 RP 換卡、預設隔離、獨立存檔及提示詞組裝。
-- 完善酒館助手橋接與互動頁面狀態處理。
-- 支援引用回覆、僅攜帶壓縮摘要建立分支、長附件按需讀取、記憶匯入匯出及開啟訊息內工作區檔案。
-- 更新 BetterText，改善 Markdown 與長內容閱讀。
-- 修復 207 在 Android 10 初始化 RP 正規表示式時的閃退，以及一般對話切換模型的儲存問題。
-- **世界書熱修：** 修復開啟世界書時的遞迴閃退及相容報告、請求組裝中的相關計算。專項測試通過，維護者已實機確認。
+- 最佳化 RP 換卡、預設隔離、獨立故事及請求組裝，改善酒館助手橋接與互動頁面狀態。
+- 新增引用回覆、摘要分支、長附件按需讀取、記憶匯入匯出及工作區檔案連結。
+- 更新 BetterText，改善 Markdown 與長訊息閱讀。
+- 修正 Android 10 的 RP 正規表示式初始化當機及一般聊天切換模型時的儲存問題。
+- **世界書熱修**：修正遞迴視窗計算造成的世界書介面、相容報告及請求組裝當機，通過專項回歸及維護者實機驗證。
 
-[208 世界書熱修](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v4.0.0-208-beta.2-world-hotfix-test)
+### 歷史版本
 
-### 3.3.1 (206) · RP 與介面預覽
+| 版本 | 主要更新 |
+| --- | --- |
+| [206 RP 預覽](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-206-rp-preview) | 修正多服務商請求提示詞遺失，改善角色卡與預設美化，分離書頁／玻璃版面配色。 |
+| [205 穩定版](docs/release-notes/205.md) | 工具資料庫、請求預算、RP 美化、即時插話與 GitHub 裝置授權。 |
+| [204](docs/release-notes/204.md) · [204 發行頁](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability) | 專屬主動陪伴、長附件讀取、思考摘要與實驗性 GPT-Live 前景語音。 |
+| [203](docs/release-notes/203.md) | 雙向即時對話、連續回覆、筆記本快取、酒館／MVU 及 RP 介面。 |
+| [202](docs/release-notes/202.md) · [201](docs/release-notes/201.md) | Operit 聊天遷移、主動陪伴、草稿與創作模式。 |
 
-- 修復 Responses、Anthropic Messages 及 Gemini 多段系統提示詞遺失，保留角色設定、文風約束與預設指令。
-- 改善預設和角色卡美化規則匯入及顯示。
-- 將書頁、玻璃布局和各自配色分離。
+[207 歷史測試版](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v4.0.0-207-beta.1-test) · [208 原始測試版封存](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v4.0.0-208-beta.2-test) · [全部歷史版本](https://github.com/a01284614505-web/xuyan-public/releases)
 
-[206 預覽](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-206-rp-preview)
+## 下載與安裝
 
-### 3.3.1 (205) · 2026-12-26
-
-- 持久化工具資料及附件按需回讀；支援分頁、容量及清理設定。
-- 改善上下文預算與審批、同輪授權、RP 獨立設定及跨助手確認。
-- 改善即時插話、公開思考摘要、RP 排版及玻璃布局。
-- GitHub 裝置碼授權後選擇倉庫，接入獨立公開更新源。
-
-[完整版本說明](docs/release-notes/205.md) · [下載](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability)
-
-### 3.3.1 (204) · 2026-12-25
-
-- 新增搜尋結果本機摘錄、分頁回讀與長上下文送出確認。
-- 改善即時文字、公開思考摘要；新增事件驅動專屬陪伴助手。
-- 加入實驗性持續推理及 GPT-Live 前景語音（需相容服務及可信中繼）。
-
-[完整版本說明](docs/release-notes/204.md) · [下載](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-204-stability)
-
-### 更早版本
-
-- [207 Beta 1](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v4.0.0-207-beta.1-test)：歷史測試候選，建議試用 208 熱修。
-- [203 · 2026-12-24](docs/release-notes/203.md)：雙向即時對話、連續回覆、筆記本快取、酒館助手與 MVU 相容。
-- [202 · 2026-12-23](docs/release-notes/202.md)：Operit 對話匯入。
-- [201 · 2026-12-23](docs/release-notes/201.md)：主動陪伴、草稿恢復、歷史清理、GitHub 外掛與創造模式。
-
-## 第一次使用
-
-1. 安裝 APK，於設定新增模型供應商，填入 Base URL、API Key 及模型 ID。
-2. 新建助手與對話，選擇模型開始聊天。
-3. 體驗 RP：空白對話 → ⋮ → 角色與 RP 設定 → 匯入角色卡或預設 → 選擇開場、確認條目順序 → 開啟 RP 並儲存。
-4. 體驗陪伴：設定 → 主動陪伴，選擇助手、模型及聯絡偏好。
-5. 遷移 Operit：匯出原生對話 JSON（每檔不超過 16 MiB），於設定 → 匯入與備份 → 本機，選擇 Operit 對話匯入。
-
-## 開發資料
-
-截至 2026-12-30，相較 RikkaHub 3.3.1，208 熱修的正式 Kotlin/Java 生產程式碼淨增 **40,149 行**，ARM64 安裝包為 **15.60 MiB**。
-
-[開發對照明細](docs/development-comparison-4.0-beta.md) · [逐檔案變更](docs/development-diff-4.0-beta.tsv) · [RP 設定](docs/rp-lite.md) · [主動陪伴](docs/proactive-companion.md) · [酒館運行環境](docs/rp-tavern-runtime.md) · [更新發佈](docs/update-distribution-interface.md)
-
-測試前建議備份。舊版 WebView 互動頁與複雜第三方酒館擴充仍在相容驗證階段；詳細功能範圍、建置、測試與操作文件請參閱[簡體中文完整說明](README.md)。
-
-## 與 RikkaHub 原版的功能對照
-
-[簡體中文完整 102 項原始碼功能對照](README.md#与-rikkahub-原版的功能对照) 另逐項列出匯入相容、GPT-Live、持續推理、媒體生成與介面細節改善；下表為主要功能分類摘要。
-
-續演以 RikkaHub 3.3.1 為開發基礎，並參考 3.5.0 功能。下表呈現截至 **4.0 Beta 2 (208 世界書熱修)** 的主要擴充，以及上游已有的同類功能。
-
-| 功能 | RikkaHub 原版（3.3.1 / 3.5.0） | 續演新增與改善 |
+| 管道 | 版本 | 下載 |
 | --- | --- | --- |
-| 角色扮演 | 助手人設、基礎角色卡匯入 | **對話獨立 RP**：角色、預設與故事狀態分開儲存，普通對話與 RP 記憶隔離。 |
-| 角色卡庫 | 基礎卡片匯入 | **角色庫管理**：批次匯入、搜尋、收藏、標籤、多開場、保留預設換卡及獨立開檔。 |
-| 酒館預設 | 自訂提示詞與助手設定 | **SillyTavern 預設相容**：順序、角色、深度、部分巨集和跨輪變數、請求預覽。 |
-| 世界書 | 助手提示與角色資料 | **世界書引擎**：內嵌與獨立世界書、觸發詞、常駐、遞迴、深度、優先級及預算。 |
-| 酒館助手 | 通用 Agent 與工具 | **酒館指令碼相容層**：隔離運行、預設讀寫、部分 Slash 指令及互動按鈕。 |
-| 互動劇情與 MVU | 模型工具、回覆版本 | **劇情狀態管理**：部分 MVU、JSONPatch 與 Zod 介面、跨輪變數、HTML 互動及分支狀態恢復。 |
-| 長篇創作與美化 | Markdown、訊息版本、媒體生成 | **創作工具**：場外討論、選取內容回到故事、拼稿閱讀、立繪、正規美化及靜態 HTML/CSS/SVG。 |
-| 對話體驗 | 普通串流回覆、中斷及訊息版本 | **即時交流**：助手級連續回覆、雙向插話、獨立停止、草稿恢復及版本收藏。 |
-| 引用與分支 | 3.5.0 支援引用回覆、摘要分支 | **引用與故事分支**：結構化引用、僅摘要開檔、RP 獨立變數檢查點及選中版本保留。 |
-| 上下文與工具資料 | 搜尋、上下文壓縮；3.5.0 支援長附件按需讀取 | **資料庫與預算管理**：持久化工具結果、依編號分頁、附件按需回讀、跨對話審批及 RP 獨立預算。 |
-| 長期記憶 | 檔案式記憶；3.5.0 支援記憶匯入匯出 | **結構化記憶**：分類、證據來源、混合檢索、圖譜、鎖定與遺忘、Dreaming、陪伴手記及助手級匯入匯出。 |
-| 主動陪伴 | 普通助手、Agent 工具 | **專屬陪伴助手**：事件觸發主動聯絡、獨立判斷與表達模型、勿擾、限頻、定時提醒及背景活動紀錄。 |
-| 多 Agent 協作 | Agent、工作區、MCP 與 Skills | **子代理協作**：任務拆分、獨立上下文、成員模型選擇、平行與依賴管理、進度、授權及彙整。 |
-| 工作區與創造模式 | 本機/SSH 工作區、proot、MCP 與 Skills；3.5.0 新增雲端沙箱 | **創造與筆記工作流程**：Markdown 筆記本、離線快取、授權創造模式、工作區檔案入口及 GitHub 唯讀外掛。 |
-| 文件與聊天遷移 | 基礎文件附件及聊天匯入 | **文件與遷移工具**：PDF/DOCX/MD/TXT 擷取、DOCX 轉換、選用視覺 OCR 與 Operit 原生聊天匯入。 |
-| 主題與閱讀 | Material 3、Markdown、公式；3.5.0 更新 BetterText | **可自訂 UI**：原版、書頁、玻璃獨立布局與配色、桌布文字對比、伸縮輸入框及更多 Markdown 樣式。 |
-| 模型與更新 | 多供應商模型、自訂配置及上游更新 | **獨立版本渠道**：官方直連供應商目錄、自訂中轉配置、GitHub 更新、穩定/測試分流及 APK 完整性驗證。 |
-| 可靠性 | 基礎對話、資料庫及模型介面 | **穩定性改善**：匯入預檢、對話生命週期、草稿持久化、模型切換、舊請求回呼隔離、資料庫遷移及窄螢幕回歸。 |
+| 穩定版 | 3.3.1（205） · 2026-12-26 | [下載](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v3.3.1-205-stability) |
+| 最新測試版 | 4.0 Beta 2（208） · 世界書熱修 · 2026-12-30 | [ARM64 下載](https://github.com/a01284614505-web/xuyan-public/releases/tag/rp-play-v4.0.0-208-beta.2-world-hotfix-test) |
 
-[完整原始碼對照與統計資料](docs/development-comparison-4.0-beta.md) · [逐檔案變更](docs/development-diff-4.0-beta.tsv)
+Android 8.0 以上；ARM64 適合多數手機，Universal 資產涵蓋 ARM64 與 x86_64（以各 Release 提供的資產為準）。套件名稱 `app.xuyan.rpplay1`，正式套件更新須具相同套件名稱與簽章，發行頁 `SHA256SUMS.txt` 用於檔案完整性驗證，簽章驗證見[發行驗證](docs/next-release-verification.md)，建議先備份。GitHub Release 為公開分發入口。
+
+[快速上手](docs/quick-start-zh-tw.md)
+
+**內測紀錄：** 210 為歷史內部簽章測試版，211/212 屬於後續開發及驗證階段，公開下載以本頁 205/208 為準。
+
+**相容範圍：** 酒館腳本、複雜互動 HTML 與舊版 WebView 的支援以對應公開版本和[相容說明](docs/rp-tavern-runtime.md)為準。
+
+## 功能及原始碼對照
+
+[**功能及原始碼對照（Markdown · 105 項）**](docs/feature-comparison-210.md)
+
+這份歷史開發對照涵蓋公開 208 與當時內部 210/211 紀錄；內部紀錄與公開版本分開。公開 208 的 ARM64 安裝包為 15.60 MiB，較 RikkaHub 3.3.1 淨增加 40,149 行正式 Kotlin/Java 原始碼，詳見[208 開發差異明細](docs/development-comparison-4.0-beta.md)及[逐檔案差異](docs/development-diff-4.0-beta.tsv)。
+
+## 文件與開發
+
+- 使用說明：[快速上手](docs/quick-start-zh-tw.md) · [對話級 RP](docs/rp-lite.md) · [主動陪伴](docs/proactive-companion.md) · [創作模式](docs/creative-mode.md) · [GitHub 助手](docs/proactive-companion-github.md)
+- 相容與美化：[酒館執行環境](docs/rp-tavern-runtime.md) · [原生 MVU](docs/rp-mvu-native.md) · [RP 美化](docs/rp-beautification.md)
+- 開發資料：[工程規範](AGENTS.md) · [建置與驗證紀錄](docs/ci-workflows/xuyan-205-stability-release.yml) · [更新分發](docs/update-distribution-interface.md) · [發行驗證](docs/next-release-verification.md)
+
+技術堆疊：Kotlin、Jetpack Compose / Material 3 Expressive、Koin、Room、DataStore、OkHttp、kotlinx.serialization 與 QuickJS。
 
 ## 致謝與授權
 
-本專案依 [AGPL-3.0](LICENSE) 發佈，保留原上游及各組件作者的權利與聲明。修改及對應原始碼詳見 [NOTICE](NOTICE.md)，[204 對應原始碼](third_party/CORRESPONDING-SOURCE-204.md) 及 [205 對應原始碼](third_party/CORRESPONDING-SOURCE-205.md)。
+本專案基於 [RikkaHub（rikkahub/rikkahub）](https://github.com/rikkahub/rikkahub) 獨立開發，遵循 [GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)。感謝上游與各元件作者；第三方權利、授權及修改說明見 [NOTICE](NOTICE.md)。酒館及 MVU 文件參考相容介面，第三方範例外掛不隨應用程式分發。
 
-問題請回報續演倉庫，附上版本、裝置、重現步驟與去識別化紀錄。[安全說明](SECURITY.md) · [隱私與資料處理](PRIVACY.md)。
+[公開原始碼來源](docs/public-source-provenance.md) · [204 對應原始碼](third_party/CORRESPONDING-SOURCE-204.md) · [205 對應原始碼](third_party/CORRESPONDING-SOURCE-205.md) · [安全說明](SECURITY.md) · [隱私說明](PRIVACY.md)。續演相關問題請在本儲存庫回報，使用已去識別化的紀錄；軟體依授權免責聲明提供。
