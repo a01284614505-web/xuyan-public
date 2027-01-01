@@ -1,46 +1,48 @@
 # Xuyan RP Play · 续演
 
-An independent native Android AI client based on [RikkaHub](https://github.com/rikkahub/rikkahub) 3.3.1, combining everyday chat, Tavern roleplay, long-term memory, proactive companionship and multi-agent workflows with your choice of model services.
+An independent native Android AI client based on [RikkaHub](https://github.com/rikkahub/rikkahub) 3.3.1, extending its chat experience into proactive contact, persistent stories, traceable memories and collaborative creation.
 
 [Quick start](docs/quick-start-en.md) · [简体中文](README.md) · [繁體中文](README_ZH_TW.md) · [Releases](https://github.com/a01284614505-web/xuyan-public/releases)
 
-## Features
+## Additions and extensions to RikkaHub
 
-The overview describes the latest public test build, **4.0 Beta 2 (208, worldbook hotfix)**.
+Built on RikkaHub 3.3.1, the following differences are available in the latest public test build, **4.0 Beta 2 (208, worldbook hotfix)**.
 
-### Everyday multi-model chat
+### Proactive assistant and traceable memory
 
-- **Model choice:** supports OpenAI-compatible, Anthropic and Gemini services, with independent model and parameter settings per assistant.
-- **Live conversations:** multiple replies, live interruptions, quoted replies, independent stop controls and draft recovery.
-- **Chat management:** message-version favorites, history retrieval, context budgets and new branches carrying a summary.
+- **From reactive chat to proactive contact:** when authorized everyday chats contain new decisions, progress or to-do items, a dedicated assistant can retrieve related evidence and memories, decide whether contact is worthwhile, and compose a message through its expression model.
+- **Scheduling and follow-up:** the assistant can propose timed reminders or companion follow-ups for user approval, with local background execution and separate quiet hours, pause and frequency controls for proactive contact.
+- **Traceable memory:** extends upstream file-based memory into categorized records, source evidence, original excerpts, locking and forgetting; an assistant can recall related memories across its authorized conversations.
+- **Interpersonal links and relationship graphs:** associate people, relationships and related memories, using local hybrid keyword/semantic retrieval to find material and original excerpts.
+- **Ongoing consolidation:** Dreaming produces memory-consolidation drafts with provenance and dedicated companion notes, with memory import/export.
 
-### RP and creative writing
+### Independent RP stories and Tavern compatibility
 
-- **Independent stories:** per-chat characters, presets, worldbooks and RP state, with character switching that preserves presets and separate story saves.
-- **Character library:** batch import, preview, search, favorites, labels, alternate greetings and portraits for SillyTavern PNG/JSON character cards.
-- **Tavern presets and worldbooks:** Chat Completion presets, role/depth/order controls, selected macros and variables, constant/keyword/recursive worldbook triggers and request previews.
-- **Styling and interaction:** regex styling, static HTML/CSS/SVG, selected TavernHelper scripts and MVU/JSONPatch interfaces, plus interactive story status.
-- **Long-form writing:** out-of-character discussion, returned story content, manuscript reading, branches and state restoration.
+- **Per-chat stories:** adds independent RP sessions to upstream assistant personas and reply branches, recording characters, user data, presets and worldbooks, with preset-preserving character switching, separate saves, greetings and story branches.
+- **Character library:** extends basic card import with SillyTavern PNG/JSON batch import, search, favorites, labels, previews and portraits.
+- **Tavern presets and worldbooks:** adds Chat Completion prompt assembly by role, position, depth and order; extends worldbook recursion, secondary keywords, priority and budgets, with actual request preview.
+- **Macros, variables and story continuity:** supports selected Tavern macros, cross-turn variables and MVU/JSONPatch interfaces, saving and restoring state along selected story branches.
+- **Interactive styling:** extends regex into RP styling rules, static HTML/CSS/SVG, selected TavernHelper scripts, interactive choices and story state display.
 
-### Companionship and memory
+### Long-form creation and mobile reading
 
-- **Long-term memory:** categorized records, source excerpts, relationship graphs, local hybrid keyword/semantic retrieval, locking, forgetting and import/export.
-- **Dreaming:** memory-consolidation drafts, source checks and dedicated companion notes.
-- **Proactive companion:** a dedicated assistant can initiate contact from authorized chats, with separate decision/expression models, quiet hours, frequency and background task history.
+- **Stories and writing together:** adds creating/importing cards in chats, starting independent stories, out-of-character discussion, returned excerpts, manuscript reading and story branches for ongoing long-form work.
+- **Reading and glass:** adds two reading layouts alongside the original interface, drawing on ChatGPT and Claude, with independent palettes, wallpapers and reading preferences.
+- **Long messages and Markdown:** BetterText v0.1.8 expands collapsible blocks, footnotes, GitHub alerts, Obsidian callouts and VuePress containers, alongside improved narrow-screen composer and long-message reading.
 
 ### Developer agents and workspace
 
-- **Multi-agent collaboration:** separate assignments and contexts, member model routing, parallel work, dependencies and result aggregation.
-- **Tools and workspace:** MCP, Skills, workspace file access, Markdown notebooks, local drafts and creative mode.
-- **Tool archive:** persistent tool results, paged retrieval, on-demand attachments and request-budget controls.
-- **GitHub assistant:** device authorization, selected repositories and read-only access, with optional personal tokens.
+- **Main agent and subagent collaboration:** extends upstream agent tools with independent delegated tasks, member model routing, dependency-aware parallel work, progress and result aggregation.
+- **Long-task archive:** persists tool results for paged and on-demand retrieval, reducing repeated inclusion of long tool attachments and extending request-budget management.
+- **Creative workspace:** extends upstream workspaces with Markdown notebooks, local drafts, offline cache and authorized file access in creative mode.
+- **GitHub assistant:** adds device authorization and repository selection for read-only code and issue retrieval, with optional personal tokens.
 
-### Mobile reading and media
+### Everyday multi-model chat and media
 
-- **Personalized interface:** original, reading and glass layouts with separate palettes and wallpapers, plus improved narrow-screen layout and composer.
-- **Reading:** BetterText v0.1.8 expands Markdown with collapsible sections, footnotes, GitHub alerts, Obsidian callouts and VuePress containers.
-- **Media creation:** image and video generation through compatible services, voice services, document extraction/conversion and optional visual OCR.
-- **Migration:** native Operit chat import, backup and restore.
+- **More natural exchanges:** extends upstream chat with multi-message replies, bidirectional live interruptions, quoted replies, independent stops, draft recovery and message-version favorites.
+- **History and context:** adds source-oriented history retrieval, new branches carrying summaries and extended long-conversation budget management.
+- **Media and documents:** expands image/video generation services, document extraction and conversion, optional visual OCR and native Operit chat migration.
+- **Upstream multi-provider foundation:** retains RikkaHub's multi-provider chat and model switching, with your choice of OpenAI-compatible, Anthropic and Gemini services and independent assistant settings.
 
 ## Recent updates
 
